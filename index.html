@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>St. Patrick's School NPCC Portal</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            navy: { 900: '#0b192c', 800: '#13294b', 700: '#1e3a6d' },
+            gold: { 400: '#f5c542', 500: '#d4a017' }
+          }
+        }
+      }
+    };
+  </script>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen font-sans">
+
+  <!-- LOADING SCREEN -->
+  <div id="loading-screen" class="fixed inset-0 bg-navy-900 text-white flex flex-col items-center justify-center z-50">
+    <div class="w-10 h-10 border-4 border-gold-400 border-t-transparent rounded-full animate-spin mb-4"></div>
+    <p class="text-sm tracking-wide text-slate-300">Loading SPS NPCC Portal...</p>
+  </div>
+
+  <!-- LOGIN SCREEN -->
+  <div id="login-screen" class="hidden min-h-screen bg-gradient-to-br from-navy-900 via-navy-800 to-navy-700 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-8 text-center">
+      <div class="w-16 h-16 bg-navy-800 text-gold-400 rounded-2xl flex items-center justify-center mx-auto mb-4 text-2xl font-bold shadow-md">
+        SPS
+      </div>
+      <h1 class="text-2xl font-bold text-navy-900">St. Patrick's School NPCC</h1>
+      <p class="text-sm text-slate-500 mt-1 mb-6">Unit Command, Training & Hard Skills Portal</p>
+      
+      <button id="google-login-btn" class="w-full flex items-center justify-center gap-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold py-3 px-4 rounded-xl shadow-sm transition">
+        <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="Google" class="w-5 h-5" />
+        Sign in with Google
+      </button>
+
+      <p id="login-error" class="hidden mt-4 text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg p-3 text-left"></p>
+      <p class="text-xs text-slate-400 mt-6">Authorized unit personnel & cadets only.</p>
+    </div>
+  </div>
+
+  <!-- ACCESS PENDING SCREEN -->
+  <div id="pending-screen" class="hidden min-h-screen bg-slate-100 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-lg max-w-md w-full p-8 text-center border border-slate-200">
+      <div class="w-14 h-14 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-4 text-2xl">⏳</div>
+      <h2 class="text-xl font-bold text-navy-900">Access Pending</h2>
+      <p class="text-sm text-slate-600 mt-2">
+        Your email (<span id="pending-email" class="font-semibold text-navy-800"></span>) is not registered in the St. Patrick's School NPCC roster yet.
+      </p>
+      <p class="text-xs text-slate-500 mt-3 mb-6">Please contact your Honorary Officer or Cadet Inspector to be added.</p>
+      <button id="pending-logout-btn" class="bg-navy-800 hover:bg-navy-700 text-white text-sm font-medium py-2.5 px-6 rounded-lg transition">
+        Sign Out
+      </button>
+    </div>
+  </div>
+
+  <!-- MAIN APP SHELL -->
+  <div id="app-shell" class="hidden min-h-screen flex flex-col">
+    <!-- Top Navbar -->
+    <header class="bg-navy-900 text-white shadow-md">
+      <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 bg-gold-400 text-navy-900 rounded-lg flex items-center justify-center font-extrabold text-sm">SPS</div>
+          <div>
+            <h1 class="font-bold text-base leading-tight">SPS NPCC Portal</h1>
+            <p class="text-[11px] text-slate-300" id="user-subtitle">Loading...</p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <!-- Admin-only Role Previewer -->
+          <div id="preview-role-wrap" class="hidden flex items-center gap-2 bg-navy-800 px-3 py-1.5 rounded-lg border border-navy-700">
+            <span class="text-[11px] text-gold-400 font-semibold uppercase">View as:</span>
+            <select id="preview-role-select" class="bg-transparent text-xs text-white focus:outline-none cursor-pointer">
+              <option value="HO" class="text-slate-900">Honorary Officer (HO)</option>
+              <option value="TO" class="text-slate-900">Teacher Officer (TO)</option>
+              <option value="CI" class="text-slate-900">Cadet Inspector (CI)</option>
+              <option value="CL" class="text-slate-900">Cadet Leader (CL)</option>
+              <option value="Cadet" class="text-slate-900">Cadet (Sec 1-2)</option>
+            </select>
+          </div>
+
+          <button id="logout-btn" class="text-xs bg-white/10 hover:bg-white/20 px-3 py-1.5 rounded-lg transition">
+            Sign Out
+          </button>
+        </div>
+      </div>
+
+      <!-- Dynamic Role Navigation Tabs -->
+      <nav class="bg-navy-800 border-t border-white/10">
+        <div id="nav-tabs" class="max-w-6xl mx-auto px-4 flex gap-1 overflow-x-auto"></div>
+      </nav>
+    </header>
+
+    <!-- Main Content Area -->
+    <main id="main-content" class="max-w-6xl w-full mx-auto px-4 py-6 flex-1"></main>
+  </div>
+
+  <!-- FIREBASE & APP LOGIC -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+    import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+    import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, getDocs, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyCTOA42PbefIE27Oafj-UX4xz8jRq4yskk",
+      authDomain: "sps-npcc-portal.firebaseapp.com",
+      projectId: "sps-npcc-portal",
+      storageBucket: "sps-npcc-portal.firebasestorage.app",
+      messagingSenderId: "767512919839",
+      appId: "1:767512919839:web:18e5587fa5d480b57fba2a",
+      measurementId: "G-KJT7CB9SG4"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const provider = new GoogleAuthProvider();
+
+    // App State
+    let currentUserProfile = null;
+    let activeRoleView = null;
+    let activeTab = null;
+    let allUsers = [];
+    let unsubscribeUsers = null;
+
+    // Role -> Tabs Configuration
+    const ROLE_TABS = {
+      HO: [
+        { id: 'overview', label: 'Command Overview' },
+        { id: 'tasks', label: 'Task Manager' },
+        { id: 'reflections', label: 'Reflection Board' },
+        { id: 'hardskills', label: 'Hard Skills Hub' }
+      ],
+      TO: [
+        { id: 'attendance', label: 'Attendance' },
+        { id: 'budget', label: 'Budget Tracker' },
+        { id: 'overview', label: 'Unit Overview' }
+      ],
+      CI: [
+        { id: 'vetting', label: 'Lesson Plan Vetting' },
+        { id: 'training', label: 'Training Planner' },
+        { id: 'tasks', label: 'My Tasks' },
+        { id: 'hardskills', label: 'Hard Skills Hub' }
+      ],
+      CL: [
+        { id: 'lessonplans', label: 'Submit Lesson Plans' },
+        { id: 'tasks', label: 'My Tasks' },
+        { id: 'hardskills', label: 'Hard Skills Hub' }
+      ],
+      Cadet: [
+        { id: 'hardskills', label: 'Hard Skills Hub' },
+        { id: 'reflections', label: 'Reflection Board' }
+      ]
+    };
+
+    // DOM Elements
+    const screens = {
+      loading: document.getElementById('loading-screen'),
+      login: document.getElementById('login-screen'),
+      pending: document.getElementById('pending-screen'),
+      app: document.getElementById('app-shell')
+    };
+
+    function showScreen(name) {
+      Object.entries(screens).forEach(([key, el]) => {
+        el.classList.toggle('hidden', key !== name);
+      });
+    }
+
+    // Auth Actions
+    document.getElementById('google-login-btn').addEventListener('click', async () => {
+      const errEl = document.getElementById('login-error');
+      errEl.classList.add('hidden');
+      try {
+        await signInWithPopup(auth, provider);
+      } catch (err) {
+        errEl.textContent = err.code === 'auth/unauthorized-domain'
+          ? 'Domain not authorized yet. Add your GitHub Pages domain in Firebase Console → Authentication → Settings → Authorized domains.'
+          : err.message;
+        errEl.classList.remove('hidden');
+      }
+    });
+
+    const handleLogout = () => {
+      if (unsubscribeUsers) unsubscribeUsers();
+      signOut(auth);
+    };
+    document.getElementById('logout-btn').addEventListener('click', handleLogout);
+    document.getElementById('pending-logout-btn').addEventListener('click', handleLogout);
+
+    // Role Preview Switcher (Admin only)
+    document.getElementById('preview-role-select').addEventListener('change', (e) => {
+      activeRoleView = e.target.value;
+      activeTab = getVisibleTabs()[0].id;
+      renderNavAndContent();
+    });
+
+    // Auth Listener
+    onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        currentUserProfile = null;
+        showScreen('login');
+        return;
+      }
+
+      showScreen('loading');
+      const email = user.email.trim().toLowerCase();
+      const userRef = doc(db, 'users', email);
+      const userSnap = await getDoc(userRef);
+
+      if (userSnap.exists()) {
+        currentUserProfile = { email, ...userSnap.data() };
+      } else {
+        // Auto-bootstrap the very first user as HO + Admin
+        const existingUsers = await getDocs(collection(db, 'users'));
+        if (existingUsers.empty) {
+          const initialAdmin = {
+            name: user.displayName || 'Honorary Officer',
+            rank: 'HO',
+            role: 'HO',
+            isAdmin: true,
+            createdAt: serverTimestamp()
+          };
+          await setDoc(userRef, initialAdmin);
+          currentUserProfile = { email, ...initialAdmin };
+        } else {
+          document.getElementById('pending-email').textContent = email;
+          showScreen('pending');
+          return;
+        }
+      }
+
+      // Initialize App Shell
+      activeRoleView = currentUserProfile.role;
+      document.getElementById('user-subtitle').textContent =
+        `${currentUserProfile.rank} ${currentUserProfile.name} • ${currentUserProfile.role}${currentUserProfile.isAdmin ? ' (Admin)' : ''}`;
+
+      const previewWrap = document.getElementById('preview-role-wrap');
+      if (currentUserProfile.isAdmin) {
+        previewWrap.classList.remove('hidden');
+        document.getElementById('preview-role-select').value = activeRoleView;
+        listenToUsers();
+      } else {
+        previewWrap.classList.add('hidden');
+      }
+
+      activeTab = getVisibleTabs()[0].id;
+      renderNavAndContent();
+      showScreen('app');
+    });
+
+    function getVisibleTabs() {
+      const tabs = [...(ROLE_TABS[activeRoleView] || ROLE_TABS.Cadet)];
+      if (currentUserProfile?.isAdmin) {
+        tabs.push({ id: 'admin', label: '⚙️ Admin Panel' });
+      }
+      return tabs;
+    }
+
+    function listenToUsers() {
+      if (unsubscribeUsers) unsubscribeUsers();
+      unsubscribeUsers = onSnapshot(collection(db, 'users'), (snap) => {
+        allUsers = snap.docs.map(d => ({ email: d.id, ...d.data() }));
+        if (activeTab === 'admin') renderContent();
+      });
+    }
+
+    function renderNavAndContent() {
+      const navEl = document.getElementById('nav-tabs');
+      const tabs = getVisibleTabs();
+      navEl.innerHTML = tabs.map(t => `
+        <button data-tab="${t.id}" class="tab-btn whitespace-nowrap px-4 py-3 text-xs font-semibold border-b-2 transition ${
+          activeTab === t.id
+            ? 'border-gold-400 text-gold-400'
+            : 'border-transparent text-slate-300 hover:text-white'
+        }">${t.label}</button>
+      `).join('');
+
+      navEl.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeTab = btn.dataset.tab;
+          renderNavAndContent();
+        });
+      });
+
+      renderContent();
+    }
+
+    function renderContent() {
+      const main = document.getElementById('main-content');
+
+      if (activeTab === 'admin' && currentUserProfile?.isAdmin) {
+        renderAdminPanel(main);
+        return;
+      }
+
+      const placeholders = {
+        overview: { title: 'Command Overview', phase: 'Phase 3', desc: 'High-level unit summary: pending lesson plans, active tasks, and recent cadet reflections.' },
+        tasks: { title: 'Task Manager', phase: 'Phase 3', desc: 'Assign, track, and complete unit tasks across CIs and Cadet Leaders.' },
+        reflections: { title: 'Cadet Reflection Board', phase: 'Phase 2', desc: 'Cadets post post-training reflections here; HO can read and reply directly.' },
+        hardskills: { title: 'Hard Skills Hub', phase: 'Phase 2', desc: 'One-stop Google Drive library for Drills Knowledge, Knots, and Lashing.' },
+        vetting: { title: 'Lesson Plan Vetting Queue', phase: 'Phase 3', desc: 'CIs review CL lesson plan submissions, leave feedback, and approve trainings.' },
+        training: { title: 'Training Planner', phase: 'Phase 3', desc: 'Coordinate upcoming parade dates, IC rosters, and training schedules.' },
+        lessonplans: { title: 'Submit Lesson Plans', phase: 'Phase 3', desc: 'CLs submit Google Drive lesson plans and curate hard skill materials.' },
+        attendance: { title: 'Attendance Tracker', phase: 'Phase 4', desc: 'TOs log parade attendance, view percentages, and export reports.' },
+        budget: { title: 'Unit Budget Tracker', phase: 'Phase 4', desc: 'TOs track annual allocations, claims, remaining balance, and CSV exports.' }
+      };
+
+      const info = placeholders[activeTab] || { title: activeTab, phase: 'Upcoming', desc: 'Module under construction.' };
+      main.innerHTML = `
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-8 text-center max-w-2xl mx-auto mt-6">
+          <span class="inline-block text-xs font-bold uppercase tracking-wider bg-navy-900 text-gold-400 px-3 py-1 rounded-full mb-3">${info.phase}</span>
+          <h2 class="text-2xl font-bold text-navy-900">${info.title}</h2>
+          <p class="text-sm text-slate-600 mt-2">${info.desc}</p>
+          <p class="text-xs text-slate-400 mt-6">Phase 1 shell is live! Use the <strong>⚙️ Admin Panel</strong> tab to manage unit members and roles.</p>
+        </div>
+      `;
+    }
+
+    function renderAdminPanel(container) {
+      const roleOrder = { TO: 1, HO: 2, CI: 3, CL: 4, Cadet: 5 };
+      const sorted = [...allUsers].sort((a, b) => (roleOrder[a.role] || 9) - (roleOrder[b.role] || 9));
+
+      container.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <!-- Add / Edit Member Form -->
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
+            <h2 class="text-lg font-bold text-navy-900 mb-1">Add / Update Member</h2>
+            <p class="text-xs text-slate-500 mb-4">Add their Gmail or MOE student email to grant portal access.</p>
+            <form id="add-user-form" class="space-y-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Google Email</label>
+                <input type="email" id="f-email" required placeholder="cadet@gmail.com" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+                <input type="text" id="f-name" required placeholder="e.g. Ryan Tan" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Rank</label>
+                  <input type="text" id="f-rank" required placeholder="e.g. CI / SGT / CPL" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Role</label>
+                  <select id="f-role" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                    <option value="Cadet">Cadet (Sec 1-2)</option>
+                    <option value="CL">Cadet Leader (Sec 3-4)</option>
+                    <option value="CI">Cadet Inspector (CI)</option>
+                    <option value="HO">Honorary Officer (HO)</option>
+                    <option value="TO">Teacher Officer (TO)</option>
+                  </select>
+                </div>
+              </div>
+              <label class="flex items-center gap-2 pt-1 cursor-pointer">
+                <input type="checkbox" id="f-admin" class="rounded border-slate-300 text-navy-800" />
+                <span class="text-xs font-medium text-slate-700">Grant Admin Rights (can manage roster & roles)</span>
+              </label>
+              <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
+                Save Member
+              </button>
+            </form>
+          </div>
+
+          <!-- Unit Roster Table -->
+          <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+            <div class="flex items-center justify-between mb-4">
+              <div>
+                <h2 class="text-lg font-bold text-navy-900">Unit Roster (${sorted.length})</h2>
+                <p class="text-xs text-slate-500">Only listed emails can access the portal.</p>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-sm">
+                <thead>
+                  <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
+                    <th class="py-2 pr-3">Member</th>
+                    <th class="py-2 px-3">Role</th>
+                    <th class="py-2 px-3">Admin</th>
+                    <th class="py-2 pl-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${sorted.map(u => `
+                    <tr class="hover:bg-slate-50">
+                      <td class="py-3 pr-3">
+                        <div class="font-semibold text-navy-900">${u.rank} ${u.name}</div>
+                        <div class="text-xs text-slate-500">${u.email}</div>
+                      </td>
+                      <td class="py-3 px-3">
+                        <span class="inline-block text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-navy-800">${u.role}</span>
+                      </td>
+                      <td class="py-3 px-3">
+                        ${u.isAdmin ? '<span class="text-xs font-bold text-amber-600">Yes</span>' : '<span class="text-xs text-slate-400">No</span>'}
+                      </td>
+                      <td class="py-3 pl-3 text-right whitespace-nowrap">
+                        ${u.email === currentUserProfile.email
+                          ? '<span class="text-xs text-slate-400 italic">You</span>'
+                          : `<button data-remove="${u.email}" class="remove-btn text-xs text-red-600 hover:underline font-medium">Remove</button>`
+                        }
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('add-user-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const email = document.getElementById('f-email').value.trim().toLowerCase();
+        await setDoc(doc(db, 'users', email), {
+          name: document.getElementById('f-name').value.trim(),
+          rank: document.getElementById('f-rank').value.trim(),
+          role: document.getElementById('f-role').value,
+          isAdmin: document.getElementById('f-admin').checked,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+        e.target.reset();
+      });
+
+      container.querySelectorAll('.remove-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const target = btn.dataset.remove;
+          if (confirm(`Remove ${target} from the portal?`)) {
+            await deleteDoc(doc(db, 'users', target));
+          }
+        });
+      });
+    }
+  </script>
+</body>
+</html>
