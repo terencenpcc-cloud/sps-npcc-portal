@@ -76,8 +76,8 @@
           <div id="preview-role-wrap" class="hidden flex items-center gap-2 bg-navy-800 px-3 py-1.5 rounded-lg border border-navy-700">
             <span class="text-[11px] text-gold-400 font-semibold uppercase">View as:</span>
             <select id="preview-role-select" class="bg-transparent text-xs text-white focus:outline-none cursor-pointer">
-              <option value="HO" class="text-slate-900">Honorary Officer (HO)</option>
               <option value="TO" class="text-slate-900">Teacher Officer (TO)</option>
+              <option value="HO" class="text-slate-900">Honorary Officer (HO)</option>
               <option value="CI" class="text-slate-900">Cadet Inspector (CI)</option>
               <option value="CL" class="text-slate-900">Cadet Leader (CL)</option>
               <option value="Cadet" class="text-slate-900">Cadet (Sec 1-2)</option>
@@ -154,16 +154,21 @@
     let allResources = [];
     let allReflections = [];
     let allLessonPlans = [];
+    let allTrainingNotices = [];
     let allTasks = [];
     let allTrainings = [];
+    let allHqActivities = [];
     let allAttendance = [];
     let allBudgetItems = [];
     let budgetSettings = { annualAllocation: 5000, academicYear: String(new Date().getFullYear()) };
 
-    // UI Filters & Selections
+    // UI Filters & Sub-views
     let skillFilter = 'All';
     let skillSearch = '';
     let lpFilter = 'All';
+    let utnFilter = 'All';
+    let vettingSubTab = 'utn';       // 'utn' | 'lp'
+    let submissionSubTab = 'utn';    // 'utn' | 'lp'
     let taskFilter = 'All';
     let selectedAttendanceId = null;
     let attendanceRoleFilter = 'All';
@@ -171,37 +176,37 @@
 
     let unsubscribes = [];
 
-    // Role -> Tabs Configuration
+    // Role -> Tabs Configuration (TO sees everything HO sees; Admin Panel is strictly gated by isAdmin)
+    const COMMAND_TABS = [
+      { id: 'overview', label: 'Command Overview' },
+      { id: 'vetting', label: 'Vetting & Approvals' },
+      { id: 'training', label: 'Training & HQ Schedule' },
+      { id: 'tasks', label: 'Task Manager' },
+      { id: 'attendance', label: 'Attendance' },
+      { id: 'budget', label: 'Budget' },
+      { id: 'reflections', label: 'Reflection Board' },
+      { id: 'hardskills', label: 'Hard Skills Hub' }
+    ];
+
     const ROLE_TABS = {
-      HO: [
-        { id: 'overview', label: 'Command Overview' },
-        { id: 'tasks', label: 'Task Manager' },
-        { id: 'vetting', label: 'Lesson Plan Vetting' },
-        { id: 'training', label: 'Training Planner' },
-        { id: 'attendance', label: 'Attendance' },
-        { id: 'budget', label: 'Budget' },
+      TO: [...COMMAND_TABS],
+      HO: [...COMMAND_TABS],
+      CI: [
+        { id: 'vetting', label: 'Vetting Queue' },
+        { id: 'training', label: 'Training & HQ Schedule' },
+        { id: 'tasks', label: 'My Tasks' },
         { id: 'reflections', label: 'Reflection Board' },
         { id: 'hardskills', label: 'Hard Skills Hub' }
       ],
-      TO: [
-        { id: 'attendance', label: 'Attendance' },
-        { id: 'budget', label: 'Budget Tracker' },
-        { id: 'overview', label: 'Unit Overview' }
-      ],
-      CI: [
-        { id: 'vetting', label: 'Lesson Plan Vetting' },
-        { id: 'training', label: 'Training Planner' },
-        { id: 'tasks', label: 'My Tasks' },
-        { id: 'hardskills', label: 'Hard Skills Hub' }
-      ],
       CL: [
-        { id: 'lessonplans', label: 'Submit Lesson Plans' },
+        { id: 'lessonplans', label: 'Submissions (LP & UTN)' },
+        { id: 'training', label: 'Training & HQ Schedule' },
         { id: 'tasks', label: 'My Tasks' },
-        { id: 'training', label: 'Training Schedule' },
         { id: 'hardskills', label: 'Hard Skills Hub' }
       ],
       Cadet: [
         { id: 'hardskills', label: 'Hard Skills Hub' },
+        { id: 'training', label: 'Training & HQ Schedule' },
         { id: 'reflections', label: 'Reflection Board' }
       ]
     };
@@ -331,7 +336,7 @@
       renderNavAndContent();
     });
 
-    // Auth Listener (with error fallback so it never hangs)
+    // Auth Listener
     onAuthStateChanged(auth, async (user) => {
       clearListeners();
       if (!user) {
@@ -369,7 +374,7 @@
 
         activeRoleView = currentUserProfile.role;
         document.getElementById('user-subtitle').textContent =
-          `${currentUserProfile.rank} ${currentUserProfile.name} • ${currentUserProfile.role}${currentUserProfile.isAdmin ? ' (Admin)' : ''}`;
+          `${currentUserProfile.rank} ${currentUserProfile.name} • ${currentUserProfile.role}${currentUserProfile.isAdmin ? ' (Website Admin)' : ''}`;
 
         const previewWrap = document.getElementById('preview-role-wrap');
         if (currentUserProfile.isAdmin) {
@@ -421,7 +426,17 @@
         }, onErr('lessonPlans'))
       );
 
-      // 4. Tasks
+      // 4. Unit Training Notices (CL -> CI -> TO -> Published)
+      unsubscribes.push(
+        onSnapshot(collection(db, 'trainingNotices'), (snap) => {
+          allTrainingNotices = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => (b.trainingDate || '').localeCompare(a.trainingDate || ''));
+          if (['lessonplans', 'vetting', 'training', 'overview'].includes(activeTab)) renderContent();
+        }, onErr('trainingNotices'))
+      );
+
+      // 5. Tasks
       unsubscribes.push(
         onSnapshot(collection(db, 'tasks'), (snap) => {
           allTasks = snap.docs
@@ -431,7 +446,7 @@
         }, onErr('tasks'))
       );
 
-      // 5. Trainings
+      // 6. Trainings (Unit Parades)
       unsubscribes.push(
         onSnapshot(collection(db, 'trainings'), (snap) => {
           allTrainings = snap.docs
@@ -441,7 +456,17 @@
         }, onErr('trainings'))
       );
 
-      // 6. Attendance Sessions
+      // 7. HQ Activities
+      unsubscribes.push(
+        onSnapshot(collection(db, 'hqActivities'), (snap) => {
+          allHqActivities = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+          if (['training', 'overview'].includes(activeTab)) renderContent();
+        }, onErr('hqActivities'))
+      );
+
+      // 8. Attendance Sessions
       unsubscribes.push(
         onSnapshot(collection(db, 'attendance'), (snap) => {
           allAttendance = snap.docs
@@ -457,7 +482,7 @@
         }, onErr('attendance'))
       );
 
-      // 7. Budget Items & Allocation Settings
+      // 9. Budget Items & Allocation Settings
       unsubscribes.push(
         onSnapshot(collection(db, 'budgetItems'), (snap) => {
           allBudgetItems = snap.docs
@@ -476,8 +501,8 @@
         }, onErr('unitBudget'))
       );
 
-      // 8. Unit Roster (for Admin, HO, CI, TO)
-      if (currentUserProfile?.isAdmin || ['HO', 'CI', 'TO'].includes(currentUserProfile?.role)) {
+      // 10. Unit Roster (for Admin, TO, HO, CI)
+      if (currentUserProfile?.isAdmin || ['TO', 'HO', 'CI'].includes(currentUserProfile?.role)) {
         unsubscribes.push(
           onSnapshot(collection(db, 'users'), (snap) => {
             allUsers = snap.docs.map(d => ({ email: d.id, ...d.data() }));
@@ -521,9 +546,9 @@
       switch (activeTab) {
         case 'overview': return renderCommandOverview(main);
         case 'tasks': return renderTaskManager(main);
-        case 'vetting': return renderLessonPlanVetting(main);
-        case 'lessonplans': return renderSubmitLessonPlans(main);
-        case 'training': return renderTrainingPlanner(main);
+        case 'vetting': return renderVettingHub(main);
+        case 'lessonplans': return renderSubmissionsHub(main);
+        case 'training': return renderTrainingAndHqHub(main);
         case 'attendance': return renderAttendanceTracker(main);
         case 'budget': return renderBudgetTracker(main);
         case 'hardskills': return renderHardSkillsHub(main);
@@ -535,499 +560,15 @@
     }
 
     // ==========================================
-    // PHASE 4A: ATTENDANCE TRACKER (TO / HO)
-    // ==========================================
-    function renderAttendanceTracker(container) {
-      const currentSession = allAttendance.find(a => a.id === selectedAttendanceId) || allAttendance[0] || null;
-      if (currentSession) selectedAttendanceId = currentSession.id;
-
-      // Filter roster for roll call (exclude TOs by default unless viewing All, sort by role then name)
-      const roleOrder = { CI: 1, CL: 2, Cadet: 3, HO: 4, TO: 5 };
-      const rosterMembers = allUsers
-        .filter(u => attendanceRoleFilter === 'All' ? ['CI', 'CL', 'Cadet'].includes(u.role) : u.role === attendanceRoleFilter)
-        .sort((a, b) => (roleOrder[a.role] || 9) - (roleOrder[b.role] || 9) || (a.name || '').localeCompare(b.name || ''));
-
-      // Helper to compute overall attendance % across all sessions for a given email
-      function getOverallPct(email) {
-        let marked = 0;
-        let present = 0;
-        allAttendance.forEach(sess => {
-          const st = sess.records?.[email];
-          if (st) {
-            marked++;
-            if (st === 'Present') present++;
-          }
-        });
-        return marked === 0 ? '—' : `${Math.round((present / marked) * 100)}% (${present}/${marked})`;
-      }
-
-      // Current session summary
-      let sessionPresent = 0;
-      let sessionVR = 0;
-      let sessionAbsent = 0;
-      if (currentSession) {
-        rosterMembers.forEach(u => {
-          const st = currentSession.records?.[u.email];
-          if (st === 'Present') sessionPresent++;
-          else if (st === 'VR/MC') sessionVR++;
-          else if (st === 'Absent') sessionAbsent++;
-        });
-      }
-      const sessionPct = rosterMembers.length > 0 && currentSession
-        ? Math.round((sessionPresent / rosterMembers.length) * 100)
-        : 0;
-
-      container.innerHTML = `
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <!-- Left Column: Create Session & Session List -->
-          <div class="space-y-4">
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-              <h2 class="text-base font-bold text-navy-900">New Parade Roll Call</h2>
-              <p class="text-xs text-slate-500 mt-0.5 mb-3">Create a session to mark unit attendance.</p>
-              <form id="att-session-form" class="space-y-3">
-                <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Parade Date</label>
-                  <input type="date" id="att-date" required value="${new Date().toISOString().split('T')[0]}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Session Name</label>
-                  <input type="text" id="att-title" required placeholder="e.g. Friday Parade #4" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-                </div>
-                <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2 rounded-lg transition">
-                  + Create Session
-                </button>
-              </form>
-            </div>
-
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-              <div class="flex items-center justify-between mb-3">
-                <h3 class="text-sm font-bold text-navy-900">Past Sessions (${allAttendance.length})</h3>
-                ${allAttendance.length > 0 ? `<button id="export-att-btn" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-3 py-1 rounded-lg transition">Export CSV</button>` : ''}
-              </div>
-              ${allAttendance.length === 0 ? `
-                <p class="text-xs text-slate-400 text-center py-4">No sessions logged yet.</p>
-              ` : `
-                <div class="space-y-2 max-h-80 overflow-y-auto pr-1">
-                  ${allAttendance.map(s => `
-                    <div data-select-sess="${s.id}" class="sess-item cursor-pointer rounded-xl p-3 border transition flex items-center justify-between gap-2 ${
-                      s.id === currentSession?.id ? 'bg-navy-900 text-white border-navy-900' : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-navy-900'
-                    }">
-                      <div class="truncate">
-                        <div class="text-xs font-bold truncate">${escapeHtml(s.title)}</div>
-                        <div class="text-[11px] ${s.id === currentSession?.id ? 'text-gold-400' : 'text-slate-500'}">${escapeHtml(s.date)}</div>
-                      </div>
-                      <button data-del-sess="${s.id}" class="del-sess-btn text-[11px] ${s.id === currentSession?.id ? 'text-red-300 hover:text-red-200' : 'text-red-500 hover:underline'} shrink-0">Delete</button>
-                    </div>
-                  `).join('')}
-                </div>
-              `}
-            </div>
-          </div>
-
-          <!-- Right Column: Active Roll Call Table -->
-          <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-            ${!currentSession ? `
-              <div class="text-center py-12">
-                <p class="text-sm font-semibold text-slate-600">Select or create a parade session on the left to start taking attendance.</p>
-              </div>
-            ` : `
-              <div class="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-200">
-                <div>
-                  <span class="text-xs font-bold text-navy-700 uppercase">${escapeHtml(currentSession.date)}</span>
-                  <h2 class="text-xl font-bold text-navy-900">${escapeHtml(currentSession.title)}</h2>
-                  <p class="text-xs text-slate-500 mt-1">
-                    Present: <strong class="text-emerald-700">${sessionPresent}</strong> •
-                    VR/MC: <strong class="text-amber-600">${sessionVR}</strong> •
-                    Absent: <strong class="text-red-600">${sessionAbsent}</strong> •
-                    Turnout: <strong class="text-navy-900">${sessionPct}%</strong>
-                  </p>
-                </div>
-
-                <div class="flex items-center gap-2 flex-wrap">
-                  <select id="att-role-filter" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700">
-                    <option value="All" ${attendanceRoleFilter === 'All' ? 'selected' : ''}>All Cadets, CLs & CIs</option>
-                    <option value="Cadet" ${attendanceRoleFilter === 'Cadet' ? 'selected' : ''}>Cadets Only (Sec 1-2)</option>
-                    <option value="CL" ${attendanceRoleFilter === 'CL' ? 'selected' : ''}>Cadet Leaders Only</option>
-                    <option value="CI" ${attendanceRoleFilter === 'CI' ? 'selected' : ''}>Cadet Inspectors Only</option>
-                  </select>
-                  <button id="mark-all-present-btn" class="text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold px-3 py-1.5 rounded-lg transition">
-                    Mark All Present
-                  </button>
-                </div>
-              </div>
-
-              ${rosterMembers.length === 0 ? `
-                <div class="text-center py-10">
-                  <p class="text-sm font-semibold text-slate-600">No cadets, CLs, or CIs in the roster yet.</p>
-                  <p class="text-xs text-slate-400 mt-1">Add unit members in the <strong>⚙️ Admin Panel</strong> to mark their attendance here.</p>
-                </div>
-              ` : `
-                <div class="overflow-x-auto mt-4">
-                  <table class="w-full text-left text-sm">
-                    <thead>
-                      <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
-                        <th class="py-2 pr-3">Member</th>
-                        <th class="py-2 px-3">Role</th>
-                        <th class="py-2 px-3">Overall</th>
-                        <th class="py-2 pl-3 text-right">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                      ${rosterMembers.map(u => {
-                        const st = currentSession.records?.[u.email] || '';
-                        return `
-                          <tr class="hover:bg-slate-50">
-                            <td class="py-3 pr-3 font-semibold text-navy-900">${escapeHtml(u.rank)} ${escapeHtml(u.name)}</td>
-                            <td class="py-3 px-3"><span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${escapeHtml(u.role)}</span></td>
-                            <td class="py-3 px-3 text-xs text-slate-500">${getOverallPct(u.email)}</td>
-                            <td class="py-3 pl-3 text-right whitespace-nowrap">
-                              <div class="inline-flex rounded-lg border border-slate-200 overflow-hidden">
-                                ${['Present', 'VR/MC', 'Absent'].map(opt => {
-                                  const activeStyle = opt === 'Present'
-                                    ? 'bg-emerald-600 text-white'
-                                    : opt === 'VR/MC'
-                                      ? 'bg-amber-500 text-white'
-                                      : 'bg-red-600 text-white';
-                                  return `
-                                    <button data-att-email="${escapeHtml(u.email)}" data-att-val="${opt}" class="att-mark-btn px-2.5 py-1 text-[11px] font-semibold transition ${
-                                      st === opt ? activeStyle : 'bg-white text-slate-600 hover:bg-slate-100'
-                                    }">${opt}</button>
-                                  `;
-                                }).join('')}
-                              </div>
-                            </td>
-                          </tr>
-                        `;
-                      }).join('')}
-                    </tbody>
-                  </table>
-                </div>
-              `}
-            `}
-          </div>
-        </div>
-      `;
-
-      // Bind Create Session
-      document.getElementById('att-session-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const docRef = await addDoc(collection(db, 'attendance'), {
-          date: document.getElementById('att-date').value,
-          title: document.getElementById('att-title').value.trim(),
-          records: {},
-          createdBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
-          createdAt: serverTimestamp()
-        });
-        selectedAttendanceId = docRef.id;
-        e.target.reset();
-      });
-
-      // Bind Select Session
-      container.querySelectorAll('.sess-item').forEach(el => {
-        el.addEventListener('click', (e) => {
-          if (e.target.classList.contains('del-sess-btn')) return;
-          selectedAttendanceId = el.dataset.selectSess;
-          renderAttendanceTracker(container);
-        });
-      });
-
-      // Bind Delete Session
-      container.querySelectorAll('.del-sess-btn').forEach(btn => {
-        btn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          if (confirm('Delete this parade attendance session?')) {
-            await deleteDoc(doc(db, 'attendance', btn.dataset.delSess));
-          }
-        });
-      });
-
-      // Bind Role Filter
-      const roleFilterEl = document.getElementById('att-role-filter');
-      if (roleFilterEl) {
-        roleFilterEl.addEventListener('change', (e) => {
-          attendanceRoleFilter = e.target.value;
-          renderAttendanceTracker(container);
-        });
-      }
-
-      // Bind Mark Individual
-      container.querySelectorAll('.att-mark-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          if (!currentSession) return;
-          const updatedRecords = { ...(currentSession.records || {}), [btn.dataset.attEmail]: btn.dataset.attVal };
-          await updateDoc(doc(db, 'attendance', currentSession.id), {
-            records: updatedRecords,
-            updatedAt: serverTimestamp()
-          });
-        });
-      });
-
-      // Bind Mark All Present
-      const markAllBtn = document.getElementById('mark-all-present-btn');
-      if (markAllBtn && currentSession) {
-        markAllBtn.addEventListener('click', async () => {
-          const updatedRecords = { ...(currentSession.records || {}) };
-          rosterMembers.forEach(u => { updatedRecords[u.email] = 'Present'; });
-          await updateDoc(doc(db, 'attendance', currentSession.id), {
-            records: updatedRecords,
-            updatedAt: serverTimestamp()
-          });
-        });
-      }
-
-      // Bind CSV Export
-      const exportBtn = document.getElementById('export-att-btn');
-      if (exportBtn) {
-        exportBtn.addEventListener('click', () => {
-          const rows = [['Date', 'Session', 'Rank', 'Name', 'Role', 'Email', 'Status']];
-          allAttendance.forEach(sess => {
-            allUsers.filter(u => ['CI', 'CL', 'Cadet'].includes(u.role)).forEach(u => {
-              rows.push([
-                sess.date || '',
-                sess.title || '',
-                u.rank || '',
-                u.name || '',
-                u.role || '',
-                u.email || '',
-                sess.records?.[u.email] || 'Unmarked'
-              ]);
-            });
-          });
-          downloadCSV(`SPS_NPCC_Attendance_${new Date().toISOString().split('T')[0]}.csv`, rows);
-        });
-      }
-    }
-
-    // ==========================================
-    // PHASE 4B: UNIT BUDGET TRACKER (TO / HO)
-    // ==========================================
-    function renderBudgetTracker(container) {
-      const allocation = Number(budgetSettings.annualAllocation || 0);
-      const totalSpent = allBudgetItems.reduce((sum, item) => sum + Number(item.amount || 0), 0);
-      const remaining = allocation - totalSpent;
-      const pendingClaims = allBudgetItems.filter(i => i.status === 'Pending Claim').length;
-
-      const categories = ['All', 'Campcraft', 'Drills & Equipment', 'Welfare', 'Transport', 'Events', 'Misc'];
-      const filtered = allBudgetItems.filter(i => budgetCatFilter === 'All' || i.category === budgetCatFilter);
-
-      const statusBadge = {
-        'Approved': 'bg-blue-100 text-blue-800',
-        'Pending Claim': 'bg-amber-100 text-amber-800',
-        'Reimbursed': 'bg-emerald-100 text-emerald-800'
-      };
-
-      container.innerHTML = `
-        <div class="space-y-6">
-          <!-- KPI Cards -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-              <div class="flex items-center justify-between">
-                <p class="text-xs font-semibold text-slate-500 uppercase">Annual Allocation</p>
-                <button id="edit-alloc-btn" class="text-[11px] text-navy-700 font-semibold hover:underline">Edit</button>
-              </div>
-              <p class="text-2xl font-extrabold text-navy-900 mt-1">${formatSGD(allocation)}</p>
-              <p class="text-[11px] text-slate-400 mt-1">FY ${escapeHtml(budgetSettings.academicYear || new Date().getFullYear())}</p>
-            </div>
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-              <p class="text-xs font-semibold text-slate-500 uppercase">Total Logged</p>
-              <p class="text-2xl font-extrabold text-blue-700 mt-1">${formatSGD(totalSpent)}</p>
-              <p class="text-[11px] text-slate-400 mt-1">${allocation > 0 ? Math.round((totalSpent / allocation) * 100) : 0}% of budget used</p>
-            </div>
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-              <p class="text-xs font-semibold text-slate-500 uppercase">Remaining Balance</p>
-              <p class="text-2xl font-extrabold ${remaining >= 0 ? 'text-emerald-700' : 'text-red-600'} mt-1">${formatSGD(remaining)}</p>
-              <p class="text-[11px] text-slate-400 mt-1">${remaining >= 0 ? 'Within budget' : 'Over budget'}</p>
-            </div>
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-              <p class="text-xs font-semibold text-slate-500 uppercase">Pending Claims</p>
-              <p class="text-2xl font-extrabold text-amber-600 mt-1">${pendingClaims}</p>
-              <p class="text-[11px] text-slate-400 mt-1">${allBudgetItems.length} total entries</p>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <!-- Log Expense Form -->
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
-              <h2 class="text-lg font-bold text-navy-900">Log Expense / Claim</h2>
-              <p class="text-xs text-slate-500 mt-0.5 mb-4">Record purchases, logistics, and reimbursement claims.</p>
-              <form id="budget-form" class="space-y-3">
-                <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Description</label>
-                  <input type="text" id="b-title" required placeholder="e.g. Manila Ropes for Sec 1 Campcraft" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                  <div>
-                    <label class="block text-xs font-semibold text-slate-700 mb-1">Amount (S$)</label>
-                    <input type="number" step="0.01" min="0" id="b-amount" required placeholder="45.50" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-                  </div>
-                  <div>
-                    <label class="block text-xs font-semibold text-slate-700 mb-1">Date</label>
-                    <input type="date" id="b-date" required value="${new Date().toISOString().split('T')[0]}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-                  </div>
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                  <div>
-                    <label class="block text-xs font-semibold text-slate-700 mb-1">Category</label>
-                    <select id="b-cat" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
-                      ${categories.filter(c => c !== 'All').map(c => `<option value="${c}">${c}</option>`).join('')}
-                    </select>
-                  </div>
-                  <div>
-                    <label class="block text-xs font-semibold text-slate-700 mb-1">Status</label>
-                    <select id="b-status" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
-                      <option value="Pending Claim">Pending Claim</option>
-                      <option value="Approved">Approved</option>
-                      <option value="Reimbursed">Reimbursed</option>
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Receipt / Remarks (Optional)</label>
-                  <input type="text" id="b-remarks" placeholder="e.g. Receipt #1042, claimed by CI Ryan" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-                </div>
-                <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
-                  Add Entry
-                </button>
-              </form>
-            </div>
-
-            <!-- Budget Ledger -->
-            <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-              <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <div>
-                  <h2 class="text-lg font-bold text-navy-900">Expense Ledger (${filtered.length})</h2>
-                  <p class="text-xs text-slate-500">Filter by category or export for school finance reporting.</p>
-                </div>
-                <div class="flex items-center gap-2">
-                  <select id="budget-cat-filter" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700">
-                    ${categories.map(c => `<option value="${c}" ${budgetCatFilter === c ? 'selected' : ''}>${c === 'All' ? 'All Categories' : c}</option>`).join('')}
-                  </select>
-                  <button id="export-budget-btn" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-3 py-1.5 rounded-lg transition">
-                    Export CSV
-                  </button>
-                </div>
-              </div>
-
-              ${filtered.length === 0 ? `
-                <div class="text-center py-10 border border-dashed border-slate-200 rounded-xl">
-                  <p class="text-sm font-semibold text-slate-600">No budget entries yet.</p>
-                </div>
-              ` : `
-                <div class="overflow-x-auto">
-                  <table class="w-full text-left text-sm">
-                    <thead>
-                      <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
-                        <th class="py-2 pr-3">Item</th>
-                        <th class="py-2 px-3">Amount</th>
-                        <th class="py-2 px-3">Status</th>
-                        <th class="py-2 pl-3 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                      ${filtered.map(item => `
-                        <tr class="hover:bg-slate-50">
-                          <td class="py-3 pr-3">
-                            <div class="font-semibold text-navy-900">${escapeHtml(item.title)}</div>
-                            <div class="text-[11px] text-slate-500">${escapeHtml(item.date)} • ${escapeHtml(item.category)}${item.remarks ? ` • ${escapeHtml(item.remarks)}` : ''}</div>
-                          </td>
-                          <td class="py-3 px-3 font-bold text-navy-900 whitespace-nowrap">${formatSGD(item.amount)}</td>
-                          <td class="py-3 px-3">
-                            <select data-budget-id="${item.id}" class="budget-status-sel text-[11px] font-semibold rounded-lg px-2 py-1 border border-slate-200 cursor-pointer ${statusBadge[item.status] || statusBadge['Pending Claim']}">
-                              <option value="Pending Claim" ${item.status === 'Pending Claim' ? 'selected' : ''}>Pending Claim</option>
-                              <option value="Approved" ${item.status === 'Approved' ? 'selected' : ''}>Approved</option>
-                              <option value="Reimbursed" ${item.status === 'Reimbursed' ? 'selected' : ''}>Reimbursed</option>
-                            </select>
-                          </td>
-                          <td class="py-3 pl-3 text-right">
-                            <button data-del-budget="${item.id}" class="del-budget-btn text-xs text-red-500 hover:underline">Delete</button>
-                          </td>
-                        </tr>
-                      `).join('')}
-                    </tbody>
-                  </table>
-                </div>
-              `}
-            </div>
-          </div>
-        </div>
-      `;
-
-      // Bind Edit Annual Allocation
-      document.getElementById('edit-alloc-btn').addEventListener('click', async () => {
-        const val = prompt('Enter Annual Unit Budget Allocation (in S$):', String(allocation));
-        if (val === null) return;
-        const parsed = parseFloat(val);
-        if (isNaN(parsed) || parsed < 0) {
-          alert('Please enter a valid number.');
-          return;
-        }
-        await setDoc(doc(db, 'settings', 'unitBudget'), {
-          annualAllocation: parsed,
-          academicYear: String(new Date().getFullYear()),
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-      });
-
-      // Bind Add Expense
-      document.getElementById('budget-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        await addDoc(collection(db, 'budgetItems'), {
-          title: document.getElementById('b-title').value.trim(),
-          amount: parseFloat(document.getElementById('b-amount').value) || 0,
-          date: document.getElementById('b-date').value,
-          category: document.getElementById('b-cat').value,
-          status: document.getElementById('b-status').value,
-          remarks: document.getElementById('b-remarks').value.trim(),
-          addedBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
-          createdAt: serverTimestamp()
-        });
-        e.target.reset();
-        document.getElementById('b-date').value = new Date().toISOString().split('T')[0];
-      });
-
-      // Bind Category Filter
-      document.getElementById('budget-cat-filter').addEventListener('change', (e) => {
-        budgetCatFilter = e.target.value;
-        renderBudgetTracker(container);
-      });
-
-      // Bind Status Update
-      container.querySelectorAll('.budget-status-sel').forEach(sel => {
-        sel.addEventListener('change', async (e) => {
-          await updateDoc(doc(db, 'budgetItems', sel.dataset.budgetId), {
-            status: e.target.value,
-            updatedAt: serverTimestamp()
-          });
-        });
-      });
-
-      // Bind Delete Expense
-      container.querySelectorAll('.del-budget-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          if (confirm('Delete this budget entry?')) {
-            await deleteDoc(doc(db, 'budgetItems', btn.dataset.delBudget));
-          }
-        });
-      });
-
-      // Bind CSV Export
-      document.getElementById('export-budget-btn').addEventListener('click', () => {
-        const rows = [['Date', 'Description', 'Category', 'Amount (SGD)', 'Status', 'Remarks', 'Logged By']];
-        allBudgetItems.forEach(i => {
-          rows.push([i.date || '', i.title || '', i.category || '', Number(i.amount || 0).toFixed(2), i.status || '', i.remarks || '', i.addedBy || '']);
-        });
-        downloadCSV(`SPS_NPCC_Budget_${new Date().toISOString().split('T')[0]}.csv`, rows);
-      });
-    }
-
-    // ==========================================
-    // COMMAND OVERVIEW (HO / TO)
+    // COMMAND OVERVIEW (TO / HO)
     // ==========================================
     function renderCommandOverview(container) {
       const pendingLPs = allLessonPlans.filter(lp => lp.status === 'Pending');
+      const pendingUTNsForCI = allTrainingNotices.filter(n => n.status === 'Pending CI Vetting');
+      const pendingUTNsForTO = allTrainingNotices.filter(n => n.status === 'Pending TO Approval');
       const openTasks = allTasks.filter(t => t.status !== 'Done');
       const todayStr = new Date().toISOString().split('T')[0];
-      const upcomingTrainings = allTrainings.filter(t => (t.date || '') >= todayStr).slice(0, 4);
+      const upcomingHq = allHqActivities.filter(a => (a.date || '') >= todayStr).slice(0, 3);
       const recentReflections = allReflections.slice(0, 3);
       const totalSpent = allBudgetItems.reduce((sum, i) => sum + Number(i.amount || 0), 0);
       const remainingBudget = Number(budgetSettings.annualAllocation || 0) - totalSpent;
@@ -1036,8 +577,13 @@
         <div class="space-y-6">
           <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">UTNs Awaiting Action</p>
+              <p class="text-3xl font-extrabold text-amber-600 mt-1">${pendingUTNsForTO.length + pendingUTNsForCI.length}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${pendingUTNsForTO.length} for TO Approval • ${pendingUTNsForCI.length} for CI Vet</p>
+            </div>
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
               <p class="text-xs font-semibold text-slate-500 uppercase">Pending Lesson Plans</p>
-              <p class="text-3xl font-extrabold text-amber-600 mt-1">${pendingLPs.length}</p>
+              <p class="text-3xl font-extrabold text-blue-700 mt-1">${pendingLPs.length}</p>
               <p class="text-[11px] text-slate-400 mt-1">${allLessonPlans.length} total submitted</p>
             </div>
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
@@ -1048,30 +594,28 @@
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
               <p class="text-xs font-semibold text-slate-500 uppercase">Budget Remaining</p>
               <p class="text-2xl font-extrabold ${remainingBudget >= 0 ? 'text-emerald-700' : 'text-red-600'} mt-1">${formatSGD(remainingBudget)}</p>
-              <p class="text-[11px] text-slate-400 mt-1">${allAttendance.length} parade roll calls logged</p>
-            </div>
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-              <p class="text-xs font-semibold text-slate-500 uppercase">Registered Personnel</p>
-              <p class="text-3xl font-extrabold text-blue-700 mt-1">${allUsers.length || '—'}</p>
-              <p class="text-[11px] text-slate-400 mt-1">SPS NPCC Roster</p>
+              <p class="text-[11px] text-slate-400 mt-1">${allAttendance.length} roll calls • ${allUsers.length || '—'} members</p>
             </div>
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
               <div class="flex items-center justify-between mb-4">
-                <h2 class="text-base font-bold text-navy-900">Upcoming Trainings</h2>
-                ${activeRoleView === 'HO' ? `<button data-jump="training" class="jump-btn text-xs text-navy-700 font-semibold hover:underline">Manage →</button>` : ''}
+                <h2 class="text-base font-bold text-navy-900">Upcoming HQ Activities</h2>
+                <button data-jump="training" class="jump-btn text-xs text-navy-700 font-semibold hover:underline">Open Schedule →</button>
               </div>
-              ${upcomingTrainings.length === 0 ? `
-                <p class="text-xs text-slate-400 py-4 text-center">No upcoming trainings scheduled yet.</p>
+              ${upcomingHq.length === 0 ? `
+                <p class="text-xs text-slate-400 py-4 text-center">No upcoming HQ activities logged yet.</p>
               ` : `
                 <div class="space-y-3">
-                  ${upcomingTrainings.map(t => `
+                  ${upcomingHq.map(a => `
                     <div class="border border-slate-100 bg-slate-50 rounded-xl p-3.5">
-                      <p class="text-xs font-bold text-navy-700">${escapeHtml(t.date)}</p>
-                      <p class="text-sm font-bold text-navy-900">${escapeHtml(t.title)}</p>
-                      <p class="text-xs text-slate-500">IC: ${escapeHtml(t.ic || 'TBD')} • ${escapeHtml(t.venue || 'School')}</p>
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-navy-700">${escapeHtml(a.date)}</span>
+                        <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">${escapeHtml(a.audience || 'All Cadets')}</span>
+                      </div>
+                      <p class="text-sm font-bold text-navy-900 mt-0.5">${escapeHtml(a.title)}</p>
+                      <p class="text-xs text-slate-500">${escapeHtml(a.venue || 'HQ / External')}</p>
                     </div>
                   `).join('')}
                 </div>
@@ -1081,10 +625,10 @@
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
               <div class="flex items-center justify-between mb-4">
                 <h2 class="text-base font-bold text-navy-900">Recent Cadet Reflections</h2>
-                ${activeRoleView === 'HO' ? `<button data-jump="reflections" class="jump-btn text-xs text-navy-700 font-semibold hover:underline">View Board →</button>` : ''}
+                <button data-jump="reflections" class="jump-btn text-xs text-navy-700 font-semibold hover:underline">View Board →</button>
               </div>
               ${recentReflections.length === 0 ? `
-                <p class="text-xs text-slate-400 py-4 text-center">No cadet reflections posted yet.</p>
+                <p class="text-xs text-slate-400 py-4 text-center">No reflections posted yet.</p>
               ` : `
                 <div class="space-y-3">
                   ${recentReflections.map(r => `
@@ -1092,7 +636,7 @@
                       <div class="flex items-center justify-between gap-2">
                         <span class="text-xs font-bold text-navy-900">${escapeHtml(r.authorName)}</span>
                         <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${r.comments?.length ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}">
-                          ${r.comments?.length ? 'Replied' : 'Needs Reply'}
+                          ${r.comments?.length ? `${r.comments.length} Reply` : 'Needs Reply'}
                         </span>
                       </div>
                       <p class="text-xs text-slate-600 mt-1 line-clamp-2">${escapeHtml(r.body)}</p>
@@ -1114,175 +658,165 @@
     }
 
     // ==========================================
-    // HO TASK MANAGER (HO / CI / CL)
+    // CL SUBMISSIONS HUB (UTN & LESSON PLANS)
     // ==========================================
-    function renderTaskManager(container) {
-      const isHO = activeRoleView === 'HO';
-      const assignableUsers = allUsers.filter(u => ['CI', 'CL'].includes(u.role));
+    function renderSubmissionsHub(container) {
+      container.innerHTML = `
+        <div class="space-y-5">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-lg font-bold text-navy-900">Cadet Leader Submissions</h2>
+              <p class="text-xs text-slate-500">Submit Unit Training Notices (CI → TO approval) or Lesson Plans (CI vetting).</p>
+            </div>
+            <div class="inline-flex bg-slate-100 p-1 rounded-xl">
+              <button data-sub="utn" class="sub-toggle px-4 py-1.5 rounded-lg text-xs font-bold transition ${
+                submissionSubTab === 'utn' ? 'bg-navy-900 text-gold-400 shadow-sm' : 'text-slate-600 hover:text-navy-900'
+              }">Unit Training Notices (${allTrainingNotices.length})</button>
+              <button data-sub="lp" class="sub-toggle px-4 py-1.5 rounded-lg text-xs font-bold transition ${
+                submissionSubTab === 'lp' ? 'bg-navy-900 text-gold-400 shadow-sm' : 'text-slate-600 hover:text-navy-900'
+              }">Lesson Plans (${allLessonPlans.length})</button>
+            </div>
+          </div>
+          <div id="submissions-body"></div>
+        </div>
+      `;
 
-      const visibleTasks = allTasks.filter(t => {
-        let matchesAudience = true;
-        if (!isHO) {
-          matchesAudience =
-            t.assignedTo === currentUserProfile.email ||
-            t.assignedTo === `ALL_${activeRoleView}` ||
-            t.assignedTo === 'ALL_LEADERS';
-        }
-        const matchesStatus = taskFilter === 'All' || t.status === taskFilter;
-        return matchesAudience && matchesStatus;
+      container.querySelectorAll('.sub-toggle').forEach(btn => {
+        btn.addEventListener('click', () => {
+          submissionSubTab = btn.dataset.sub;
+          renderSubmissionsHub(container);
+        });
       });
 
-      const statusStyles = {
-        'To Do': 'bg-slate-100 text-slate-700',
-        'In Progress': 'bg-blue-100 text-blue-800',
-        'Done': 'bg-emerald-100 text-emerald-800'
-      };
-      const priorityStyles = {
-        'High': 'bg-red-100 text-red-700',
-        'Normal': 'bg-amber-100 text-amber-800',
-        'Low': 'bg-slate-100 text-slate-600'
+      const bodyEl = document.getElementById('submissions-body');
+      if (submissionSubTab === 'utn') {
+        renderSubmitUTN(bodyEl);
+      } else {
+        renderSubmitLessonPlans(bodyEl);
+      }
+    }
+
+    function renderSubmitUTN(container) {
+      const statusBadge = {
+        'Pending CI Vetting': 'bg-amber-100 text-amber-800',
+        'Pending TO Approval': 'bg-blue-100 text-blue-800',
+        'Revisions Needed': 'bg-red-100 text-red-700',
+        'Approved': 'bg-emerald-100 text-emerald-800'
       };
 
       container.innerHTML = `
-        <div class="grid grid-cols-1 ${isHO ? 'lg:grid-cols-3' : ''} gap-6">
-          ${isHO ? `
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
-            <h2 class="text-lg font-bold text-navy-900">Assign New Task</h2>
-            <p class="text-xs text-slate-500 mt-0.5 mb-4">Delegate tasks to your CIs and Cadet Leaders.</p>
-            <form id="task-form" class="space-y-3">
+            <h3 class="text-base font-bold text-navy-900">Submit Unit Training Notice</h3>
+            <p class="text-xs text-slate-500 mt-0.5 mb-4">Submit your one-page Google Doc schedule. Workflow: <strong>CL → CI Vetting → TO Approval → Published</strong>.</p>
+            <form id="utn-submit-form" class="space-y-3">
               <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Task Title</label>
-                <input type="text" id="t-title" required placeholder="e.g. Finalize Sec 1 Campcraft Slides" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Notice Title</label>
+                <input type="text" id="utn-title" required placeholder="e.g. Unit Training Notice — 6 Mar Parade" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
               </div>
               <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Assign To</label>
-                <select id="t-assignee" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
-                  <option value="ALL_CI">All Cadet Inspectors (CIs)</option>
-                  <option value="ALL_CL">All Cadet Leaders (CLs)</option>
-                  <option value="ALL_LEADERS">All CIs & CLs</option>
-                  ${assignableUsers.map(u => `
-                    <option value="${escapeHtml(u.email)}">${escapeHtml(u.rank)} ${escapeHtml(u.name)} (${escapeHtml(u.role)})</option>
-                  `).join('')}
-                </select>
-              </div>
-              <div class="grid grid-cols-2 gap-3">
-                <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Due Date</label>
-                  <input type="date" id="t-due" required class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Priority</label>
-                  <select id="t-priority" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
-                    <option value="Normal">Normal</option>
-                    <option value="High">High</option>
-                    <option value="Low">Low</option>
-                  </select>
-                </div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Training Date</label>
+                <input type="date" id="utn-date" required class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
               </div>
               <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Details / Instructions</label>
-                <textarea id="t-desc" rows="3" placeholder="Key deliverables or notes..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700"></textarea>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Google Doc Link (One-Page Training Notice)</label>
+                <input type="url" id="utn-url" required placeholder="https://docs.google.com/document/d/..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                <p class="text-[11px] text-slate-400 mt-1">Ensure link sharing is set to "Anyone with the link → Viewer" so cadets can read it once approved.</p>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Remarks for CI / TO (Optional)</label>
+                <textarea id="utn-notes" rows="2" placeholder="e.g. Updated attire to PT kit due to campcraft" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700"></textarea>
               </div>
               <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
-                Assign Task
+                Submit for CI Vetting
               </button>
             </form>
           </div>
-          ` : ''}
 
-          <div class="${isHO ? 'lg:col-span-2' : ''} space-y-4">
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 class="text-lg font-bold text-navy-900">${isHO ? 'Unit Task Board' : 'My Assigned Tasks'} (${visibleTasks.length})</h2>
-                <p class="text-xs text-slate-500">${isHO ? 'Track progress across all CIs and CLs.' : 'Update task status as you make progress.'}</p>
-              </div>
-              <div class="flex gap-1.5 flex-wrap">
-                ${['All', 'To Do', 'In Progress', 'Done'].map(st => `
-                  <button data-tfilter="${st}" class="tfilter-btn px-3 py-1 rounded-full text-xs font-semibold transition ${
-                    taskFilter === st ? 'bg-navy-900 text-gold-400' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }">${st}</button>
-                `).join('')}
-              </div>
-            </div>
-
-            ${visibleTasks.length === 0 ? `
+          <div class="lg:col-span-2 space-y-4">
+            <h3 class="text-base font-bold text-navy-900">Submitted Unit Training Notices (${allTrainingNotices.length})</h3>
+            ${allTrainingNotices.length === 0 ? `
               <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
-                <p class="text-sm font-semibold text-slate-600">No tasks in this view.</p>
+                <p class="text-sm font-semibold text-slate-600">No Unit Training Notices submitted yet.</p>
               </div>
-            ` : visibleTasks.map(t => `
-              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div class="space-y-1.5">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${priorityStyles[t.priority] || priorityStyles.Normal}">${escapeHtml(t.priority || 'Normal')}</span>
-                    <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-navy-900/5 text-navy-800">To: ${escapeHtml(t.assignedToLabel || t.assignedTo)}</span>
-                    ${t.dueDate ? `<span class="text-[11px] text-slate-500">Due: <strong>${escapeHtml(t.dueDate)}</strong></span>` : ''}
+            ` : allTrainingNotices.map(n => `
+              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-3">
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${statusBadge[n.status] || statusBadge['Pending CI Vetting']}">${escapeHtml(n.status)}</span>
+                      <span class="text-[11px] text-slate-500">Training Date: <strong>${escapeHtml(n.trainingDate)}</strong></span>
+                    </div>
+                    <h4 class="font-bold text-navy-900 text-base mt-1">${escapeHtml(n.title)}</h4>
+                    <p class="text-xs text-slate-500">Submitted by ${escapeHtml(n.submittedByName)}</p>
                   </div>
-                  <h3 class="font-bold text-navy-900 text-base ${t.status === 'Done' ? 'line-through text-slate-400' : ''}">${escapeHtml(t.title)}</h3>
-                  ${t.description ? `<p class="text-xs text-slate-600 whitespace-pre-line">${escapeHtml(t.description)}</p>` : ''}
+                  <button data-utn-preview="${n.id}" class="utn-preview-btn bg-navy-800 hover:bg-navy-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition">
+                    Preview Doc
+                  </button>
                 </div>
 
-                <div class="flex items-center gap-2 shrink-0">
-                  <select data-task-id="${t.id}" class="task-status-select text-xs font-semibold rounded-lg px-2.5 py-1.5 border border-slate-300 cursor-pointer ${statusStyles[t.status] || statusStyles['To Do']}">
-                    <option value="To Do" ${t.status === 'To Do' ? 'selected' : ''}>To Do</option>
-                    <option value="In Progress" ${t.status === 'In Progress' ? 'selected' : ''}>In Progress</option>
-                    <option value="Done" ${t.status === 'Done' ? 'selected' : ''}>Done</option>
-                  </select>
-                  ${isHO ? `<button data-del-task="${t.id}" class="del-task-btn text-xs text-red-500 hover:underline px-2">Delete</button>` : ''}
-                </div>
+                ${n.ciFeedback ? `
+                  <div class="bg-blue-50 border border-blue-200 rounded-xl p-3">
+                    <p class="text-[11px] font-bold text-blue-900 uppercase">CI Vetting Note (${escapeHtml(n.vettedBy || 'CI')})</p>
+                    <p class="text-xs text-slate-700 mt-0.5 whitespace-pre-line">${escapeHtml(n.ciFeedback)}</p>
+                  </div>
+                ` : ''}
+
+                ${n.toFeedback ? `
+                  <div class="bg-amber-50 border border-amber-200 rounded-xl p-3">
+                    <p class="text-[11px] font-bold text-amber-900 uppercase">TO Approval Note (${escapeHtml(n.approvedBy || 'TO')})</p>
+                    <p class="text-xs text-slate-700 mt-0.5 whitespace-pre-line">${escapeHtml(n.toFeedback)}</p>
+                  </div>
+                ` : ''}
+
+                ${n.status === 'Revisions Needed' ? `
+                  <button data-utn-resubmit="${n.id}" class="utn-resubmit-btn text-xs bg-amber-500 hover:bg-amber-600 text-white font-semibold px-4 py-1.5 rounded-lg transition">
+                    Mark Revisions Done & Resubmit to CI
+                  </button>
+                ` : ''}
               </div>
             `).join('')}
           </div>
         </div>
       `;
 
-      container.querySelectorAll('.tfilter-btn').forEach(btn => {
+      document.getElementById('utn-submit-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await addDoc(collection(db, 'trainingNotices'), {
+          title: document.getElementById('utn-title').value.trim(),
+          trainingDate: document.getElementById('utn-date').value,
+          url: document.getElementById('utn-url').value.trim(),
+          notes: document.getElementById('utn-notes').value.trim(),
+          status: 'Pending CI Vetting',
+          ciFeedback: '',
+          vettedBy: '',
+          toFeedback: '',
+          approvedBy: '',
+          submittedByEmail: currentUserProfile.email,
+          submittedByName: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+        e.target.reset();
+      });
+
+      container.querySelectorAll('.utn-preview-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-          taskFilter = btn.dataset.tfilter;
-          renderTaskManager(container);
+          const item = allTrainingNotices.find(x => x.id === btn.dataset.utnPreview);
+          if (item) openPreviewModal(item.title, `Unit Training Notice • ${item.trainingDate} • By ${item.submittedByName}`, item.url);
         });
       });
 
-      const taskForm = document.getElementById('task-form');
-      if (taskForm) {
-        taskForm.addEventListener('submit', async (e) => {
-          e.preventDefault();
-          const selectEl = document.getElementById('t-assignee');
-          await addDoc(collection(db, 'tasks'), {
-            title: document.getElementById('t-title').value.trim(),
-            assignedTo: selectEl.value,
-            assignedToLabel: selectEl.options[selectEl.selectedIndex].text,
-            dueDate: document.getElementById('t-due').value,
-            priority: document.getElementById('t-priority').value,
-            description: document.getElementById('t-desc').value.trim(),
-            status: 'To Do',
-            createdBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
-            createdAt: serverTimestamp()
-          });
-          taskForm.reset();
-        });
-      }
-
-      container.querySelectorAll('.task-status-select').forEach(sel => {
-        sel.addEventListener('change', async (e) => {
-          await updateDoc(doc(db, 'tasks', sel.dataset.taskId), {
-            status: e.target.value,
+      container.querySelectorAll('.utn-resubmit-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await updateDoc(doc(db, 'trainingNotices', btn.dataset.utnResubmit), {
+            status: 'Pending CI Vetting',
             updatedAt: serverTimestamp()
           });
         });
       });
-
-      container.querySelectorAll('.del-task-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          if (confirm('Delete this task?')) {
-            await deleteDoc(doc(db, 'tasks', btn.dataset.delTask));
-          }
-        });
-      });
     }
 
-    // ==========================================
-    // LESSON PLAN SUBMISSION (CL)
-    // ==========================================
     function renderSubmitLessonPlans(container) {
       const statusBadge = {
         'Pending': 'bg-amber-100 text-amber-800',
@@ -1293,7 +827,7 @@
       container.innerHTML = `
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
-            <h2 class="text-lg font-bold text-navy-900">Submit Lesson Plan</h2>
+            <h3 class="text-base font-bold text-navy-900">Submit Lesson Plan</h3>
             <p class="text-xs text-slate-500 mt-0.5 mb-4">Submit your Google Drive lesson plan for CI vetting.</p>
             <form id="lp-submit-form" class="space-y-3">
               <div>
@@ -1330,7 +864,7 @@
           </div>
 
           <div class="lg:col-span-2 space-y-4">
-            <h2 class="text-lg font-bold text-navy-900">Submitted Lesson Plans (${allLessonPlans.length})</h2>
+            <h3 class="text-base font-bold text-navy-900">Submitted Lesson Plans (${allLessonPlans.length})</h3>
             ${allLessonPlans.length === 0 ? `
               <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
                 <p class="text-sm font-semibold text-slate-600">No lesson plans submitted yet.</p>
@@ -1344,7 +878,7 @@
                       <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${escapeHtml(lp.squad)}</span>
                       <span class="text-[11px] text-slate-500">Training: <strong>${escapeHtml(lp.trainingDate)}</strong></span>
                     </div>
-                    <h3 class="font-bold text-navy-900 text-base mt-1">${escapeHtml(lp.title)}</h3>
+                    <h4 class="font-bold text-navy-900 text-base mt-1">${escapeHtml(lp.title)}</h4>
                     <p class="text-xs text-slate-500">Submitted by ${escapeHtml(lp.submittedByName)}</p>
                   </div>
                   <button data-lp-preview="${lp.id}" class="lp-preview-btn bg-navy-800 hover:bg-navy-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition">
@@ -1354,17 +888,15 @@
 
                 ${lp.ciFeedback ? `
                   <div class="bg-amber-50 border border-amber-200 rounded-xl p-3.5">
-                    <p class="text-[11px] font-bold text-amber-900 uppercase">CI Vetting Feedback (${escapeHtml(lp.vettedBy || 'CI')})</p>
+                    <p class="text-[11px] font-bold text-amber-900 uppercase">Vetting Feedback (${escapeHtml(lp.vettedBy || 'CI')})</p>
                     <p class="text-xs text-slate-700 mt-1 whitespace-pre-line">${escapeHtml(lp.ciFeedback)}</p>
                   </div>
                 ` : ''}
 
                 ${lp.status === 'Revisions Needed' ? `
-                  <div class="pt-1">
-                    <button data-resubmit-id="${lp.id}" class="lp-resubmit-btn text-xs bg-amber-500 hover:bg-amber-600 text-white font-semibold px-4 py-1.5 rounded-lg transition">
-                      Mark Revisions Done & Resubmit for Vetting
-                    </button>
-                  </div>
+                  <button data-resubmit-id="${lp.id}" class="lp-resubmit-btn text-xs bg-amber-500 hover:bg-amber-600 text-white font-semibold px-4 py-1.5 rounded-lg transition">
+                    Mark Revisions Done & Resubmit for Vetting
+                  </button>
                 ` : ''}
               </div>
             `).join('')}
@@ -1409,8 +941,193 @@
     }
 
     // ==========================================
-    // LESSON PLAN VETTING (CI / HO)
+    // VETTING & APPROVALS HUB (TO / HO / CI)
     // ==========================================
+    function renderVettingHub(container) {
+      const pendingUTNs = allTrainingNotices.filter(n => n.status === 'Pending CI Vetting' || n.status === 'Pending TO Approval').length;
+      const pendingLPs = allLessonPlans.filter(l => l.status === 'Pending').length;
+
+      container.innerHTML = `
+        <div class="space-y-5">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-lg font-bold text-navy-900">Vetting & Approvals Queue</h2>
+              <p class="text-xs text-slate-500">UTNs require CI vetting followed by TO final approval before publishing to the Training Schedule.</p>
+            </div>
+            <div class="inline-flex bg-slate-100 p-1 rounded-xl">
+              <button data-vsub="utn" class="vsub-toggle px-4 py-1.5 rounded-lg text-xs font-bold transition ${
+                vettingSubTab === 'utn' ? 'bg-navy-900 text-gold-400 shadow-sm' : 'text-slate-600 hover:text-navy-900'
+              }">Unit Training Notices (${pendingUTNs} pending)</button>
+              <button data-vsub="lp" class="vsub-toggle px-4 py-1.5 rounded-lg text-xs font-bold transition ${
+                vettingSubTab === 'lp' ? 'bg-navy-900 text-gold-400 shadow-sm' : 'text-slate-600 hover:text-navy-900'
+              }">Lesson Plans (${pendingLPs} pending)</button>
+            </div>
+          </div>
+          <div id="vetting-body"></div>
+        </div>
+      `;
+
+      container.querySelectorAll('.vsub-toggle').forEach(btn => {
+        btn.addEventListener('click', () => {
+          vettingSubTab = btn.dataset.vsub;
+          renderVettingHub(container);
+        });
+      });
+
+      const bodyEl = document.getElementById('vetting-body');
+      if (vettingSubTab === 'utn') {
+        renderUTNVetting(bodyEl);
+      } else {
+        renderLessonPlanVetting(bodyEl);
+      }
+    }
+
+    function renderUTNVetting(container) {
+      const isTO = activeRoleView === 'TO';
+      const canCIVet = ['CI', 'HO', 'TO'].includes(activeRoleView);
+      const statusBadge = {
+        'Pending CI Vetting': 'bg-amber-100 text-amber-800',
+        'Pending TO Approval': 'bg-blue-100 text-blue-800',
+        'Revisions Needed': 'bg-red-100 text-red-700',
+        'Approved': 'bg-emerald-100 text-emerald-800'
+      };
+
+      const filtered = allTrainingNotices.filter(n => utnFilter === 'All' || n.status === utnFilter);
+
+      container.innerHTML = `
+        <div class="space-y-4">
+          <div class="flex gap-1.5 flex-wrap">
+            ${['All', 'Pending CI Vetting', 'Pending TO Approval', 'Revisions Needed', 'Approved'].map(st => `
+              <button data-utnfilter="${st}" class="utnfilter-btn px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
+                utnFilter === st ? 'bg-navy-900 text-gold-400' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }">${st}</button>
+            `).join('')}
+          </div>
+
+          ${filtered.length === 0 ? `
+            <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+              <p class="text-sm font-semibold text-slate-600">No Unit Training Notices in "${escapeHtml(utnFilter)}".</p>
+            </div>
+          ` : filtered.map(n => `
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-4">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${statusBadge[n.status] || statusBadge['Pending CI Vetting']}">${escapeHtml(n.status)}</span>
+                    <span class="text-xs text-slate-500">Training Date: <strong>${escapeHtml(n.trainingDate)}</strong></span>
+                  </div>
+                  <h3 class="font-bold text-navy-900 text-lg mt-1">${escapeHtml(n.title)}</h3>
+                  <p class="text-xs text-slate-500">Submitted by <strong>${escapeHtml(n.submittedByName)}</strong></p>
+                  ${n.notes ? `<p class="text-xs text-slate-600 mt-2 bg-slate-50 p-2.5 rounded-lg border border-slate-100"><strong>CL Notes:</strong> ${escapeHtml(n.notes)}</p>` : ''}
+                </div>
+
+                <div class="flex items-center gap-2">
+                  <button data-utn-vpreview="${n.id}" class="utn-vpreview-btn bg-navy-800 hover:bg-navy-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
+                    Preview Training Notice
+                  </button>
+                  ${['TO', 'HO'].includes(activeRoleView) ? `<button data-del-utn="${n.id}" class="del-utn-btn text-xs text-red-500 hover:underline px-2">Delete</button>` : ''}
+                </div>
+              </div>
+
+              ${n.ciFeedback ? `
+                <div class="bg-blue-50 border border-blue-200 rounded-xl p-3">
+                  <p class="text-[11px] font-bold text-blue-900 uppercase">CI Vetting Note (${escapeHtml(n.vettedBy || 'CI')})</p>
+                  <p class="text-xs text-slate-700 mt-0.5 whitespace-pre-line">${escapeHtml(n.ciFeedback)}</p>
+                </div>
+              ` : ''}
+
+              ${n.toFeedback ? `
+                <div class="bg-amber-50 border border-amber-200 rounded-xl p-3">
+                  <p class="text-[11px] font-bold text-amber-900 uppercase">TO Note (${escapeHtml(n.approvedBy || 'TO')})</p>
+                  <p class="text-xs text-slate-700 mt-0.5 whitespace-pre-line">${escapeHtml(n.toFeedback)}</p>
+                </div>
+              ` : ''}
+
+              <!-- Stage 1: CI / HO Vetting Controls -->
+              ${canCIVet && !isTO ? `
+                <div class="border-t border-slate-100 pt-4 space-y-3">
+                  <label class="block text-xs font-semibold text-slate-700">CI Vetting Remarks</label>
+                  <textarea id="utn-cifb-${n.id}" rows="2" placeholder="Leave vetting comments before forwarding to TO..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-navy-700">${escapeHtml(n.ciFeedback || '')}</textarea>
+                  <div class="flex flex-wrap gap-2">
+                    <button data-utn-ci-id="${n.id}" data-utn-status="Pending TO Approval" class="utn-ci-btn bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
+                      ✓ Vet & Forward to TO
+                    </button>
+                    <button data-utn-ci-id="${n.id}" data-utn-status="Revisions Needed" class="utn-ci-btn bg-red-600 hover:bg-red-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
+                      ↺ Request Revisions from CL
+                    </button>
+                  </div>
+                </div>
+              ` : ''}
+
+              <!-- Stage 2: TO Final Approval Controls -->
+              ${isTO ? `
+                <div class="border-t border-slate-100 pt-4 space-y-3">
+                  <label class="block text-xs font-semibold text-slate-700">TO Approval Remarks</label>
+                  <textarea id="utn-tofb-${n.id}" rows="2" placeholder="Optional TO remarks (Approving immediately publishes this Google Doc to the Training Schedule)..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-navy-700">${escapeHtml(n.toFeedback || '')}</textarea>
+                  <div class="flex flex-wrap gap-2">
+                    <button data-utn-to-id="${n.id}" data-utn-status="Approved" class="utn-to-btn bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
+                      ✓ Approve & Publish to Training Schedule
+                    </button>
+                    <button data-utn-to-id="${n.id}" data-utn-status="Revisions Needed" class="utn-to-btn bg-red-600 hover:bg-red-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
+                      ↺ Request Revisions
+                    </button>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          `).join('')}
+        </div>
+      `;
+
+      container.querySelectorAll('.utnfilter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          utnFilter = btn.dataset.utnfilter;
+          renderUTNVetting(container);
+        });
+      });
+
+      container.querySelectorAll('.utn-vpreview-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const item = allTrainingNotices.find(x => x.id === btn.dataset.utnVpreview);
+          if (item) openPreviewModal(item.title, `Unit Training Notice • ${item.trainingDate} • By ${item.submittedByName}`, item.url);
+        });
+      });
+
+      container.querySelectorAll('.utn-ci-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.utnCiId;
+          const fbEl = document.getElementById(`utn-cifb-${id}`);
+          await updateDoc(doc(db, 'trainingNotices', id), {
+            status: btn.dataset.utnStatus,
+            ciFeedback: fbEl ? fbEl.value.trim() : '',
+            vettedBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+            updatedAt: serverTimestamp()
+          });
+        });
+      });
+
+      container.querySelectorAll('.utn-to-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.utnToId;
+          const fbEl = document.getElementById(`utn-tofb-${id}`);
+          await updateDoc(doc(db, 'trainingNotices', id), {
+            status: btn.dataset.utnStatus,
+            toFeedback: fbEl ? fbEl.value.trim() : '',
+            approvedBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+            updatedAt: serverTimestamp()
+          });
+        });
+      });
+
+      container.querySelectorAll('.del-utn-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (confirm('Delete this Unit Training Notice?')) {
+            await deleteDoc(doc(db, 'trainingNotices', btn.dataset.delUtn));
+          }
+        });
+      });
+    }
+
     function renderLessonPlanVetting(container) {
       const statusBadge = {
         'Pending': 'bg-amber-100 text-amber-800',
@@ -1421,19 +1138,13 @@
       const filtered = allLessonPlans.filter(lp => lpFilter === 'All' || lp.status === lpFilter);
 
       container.innerHTML = `
-        <div class="space-y-5">
-          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 class="text-xl font-bold text-navy-900">Lesson Plan Vetting Queue</h2>
-              <p class="text-xs text-slate-500">Review CL submissions, preview Google Drive docs, and leave vetting comments.</p>
-            </div>
-            <div class="flex gap-1.5 flex-wrap">
-              ${['All', 'Pending', 'Revisions Needed', 'Approved'].map(st => `
-                <button data-lpfilter="${st}" class="lpfilter-btn px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
-                  lpFilter === st ? 'bg-navy-900 text-gold-400' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }">${st}</button>
-              `).join('')}
-            </div>
+        <div class="space-y-4">
+          <div class="flex gap-1.5 flex-wrap">
+            ${['All', 'Pending', 'Revisions Needed', 'Approved'].map(st => `
+              <button data-lpfilter="${st}" class="lpfilter-btn px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
+                lpFilter === st ? 'bg-navy-900 text-gold-400' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }">${st}</button>
+            `).join('')}
           </div>
 
           ${filtered.length === 0 ? `
@@ -1519,27 +1230,160 @@
     }
 
     // ==========================================
-    // TRAINING PLANNER (CI / HO / CL)
+    // TRAINING SCHEDULE & HQ ACTIVITIES (ALL VIEW; TO/HO/CI EDIT)
     // ==========================================
-    function renderTrainingPlanner(container) {
-      const canEdit = ['HO', 'CI'].includes(activeRoleView);
+    function renderTrainingAndHqHub(container) {
+      const canEdit = ['TO', 'HO', 'CI'].includes(activeRoleView);
+      const publishedUTNs = allTrainingNotices.filter(n => n.status === 'Approved');
 
       container.innerHTML = `
-        <div class="grid grid-cols-1 ${canEdit ? 'lg:grid-cols-3' : ''} gap-6">
-          ${canEdit ? `
-          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
-            <h2 class="text-lg font-bold text-navy-900">Schedule Training</h2>
-            <p class="text-xs text-slate-500 mt-0.5 mb-4">Plan upcoming parades, venues, and overall ICs.</p>
-            <form id="training-form" class="space-y-3">
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Training Date</label>
-                <input type="date" id="tr-date" required class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+        <div class="space-y-8">
+
+          <!-- 1. APPROVED UNIT TRAINING NOTICES (VISIBLE TO ALL) -->
+          <section class="space-y-3">
+            <div>
+              <h2 class="text-xl font-bold text-navy-900">Published Unit Training Notices</h2>
+              <p class="text-xs text-slate-500">Official training schedules vetted by CIs and approved by Teacher Officers.</p>
+            </div>
+
+            ${publishedUTNs.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center">
+                <p class="text-sm font-semibold text-slate-600">No Unit Training Notices published yet.</p>
+                <p class="text-xs text-slate-400 mt-1">Once a CL submits a notice and TO approves it, the Google Doc appears here automatically.</p>
               </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Training Title / Focus</label>
-                <input type="text" id="tr-title" required placeholder="e.g. Campcraft & Pioneering Parade" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+            ` : `
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                ${publishedUTNs.map(n => `
+                  <div class="bg-white rounded-2xl shadow-sm border border-emerald-200 p-5 flex flex-col justify-between gap-3">
+                    <div>
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">TO Approved</span>
+                        <span class="text-xs font-bold text-navy-700">${escapeHtml(n.trainingDate)}</span>
+                      </div>
+                      <h3 class="font-bold text-navy-900 text-base mt-2">${escapeHtml(n.title)}</h3>
+                      <p class="text-[11px] text-slate-500 mt-1">Approved by ${escapeHtml(n.approvedBy || 'TO')} • Vetted by ${escapeHtml(n.vettedBy || 'CI')}</p>
+                    </div>
+                    <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
+                      <button data-pub-utn="${n.id}" class="pub-utn-btn bg-navy-800 hover:bg-navy-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
+                        View Training Notice (Doc)
+                      </button>
+                      <a href="${escapeHtml(n.url)}" target="_blank" rel="noopener noreferrer" class="text-xs text-slate-500 hover:text-navy-800 font-medium px-2 py-1">
+                        Open in Drive ↗
+                      </a>
+                    </div>
+                  </div>
+                `).join('')}
               </div>
-              <div class="grid grid-cols-2 gap-3">
+            `}
+          </section>
+
+          <!-- 2. UPCOMING HQ ACTIVITIES (VIEWED BY ALL; EDITABLE BY TO / HO / CI) -->
+          <section class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-xl font-bold text-navy-900">Upcoming NPCC HQ Activities</h2>
+                <p class="text-xs text-slate-500">Courses, camps, competitions, and HQ events for SPS NPCC cadets.</p>
+              </div>
+            </div>
+
+            ${canEdit ? `
+            <details class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+              <summary class="px-5 py-3.5 cursor-pointer font-bold text-sm text-navy-900 flex items-center justify-between hover:bg-slate-50">
+                <span>➕ Add Upcoming HQ Activity</span>
+                <span class="text-xs font-normal text-slate-400">TO / HO / CI</span>
+              </summary>
+              <form id="hq-activity-form" class="px-5 pb-5 pt-2 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">HQ Activity Name</label>
+                  <input type="text" id="hq-title" required placeholder="e.g. .22 Revolver Shoot / ATC / Police Youth Ambassador" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Date</label>
+                    <input type="date" id="hq-date" required class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Participating Level</label>
+                    <input type="text" id="hq-audience" required placeholder="e.g. Sec 2 Cadets" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Venue</label>
+                  <input type="text" id="hq-venue" required placeholder="e.g. Home Team Academy (HTA)" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Admin Instructions / Link (Optional)</label>
+                  <input type="url" id="hq-link" placeholder="https://drive.google.com/... (Packing list / Admin brief)" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div class="md:col-span-2">
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Details / Reporting Time</label>
+                  <input type="text" id="hq-details" placeholder="e.g. Report in No. 4 uniform at 0730 hrs. Bring water bottle & EZ-Link." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div class="md:col-span-2">
+                  <button type="submit" class="bg-navy-800 hover:bg-navy-700 text-white text-sm font-semibold px-6 py-2 rounded-lg transition">
+                    Publish HQ Activity
+                  </button>
+                </div>
+              </form>
+            </details>
+            ` : ''}
+
+            ${allHqActivities.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center">
+                <p class="text-sm font-semibold text-slate-600">No upcoming HQ activities posted yet.</p>
+              </div>
+            ` : `
+              <div class="space-y-3">
+                ${allHqActivities.map(a => `
+                  <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex items-start justify-between gap-4">
+                    <div class="flex gap-4 items-start">
+                      <div class="bg-indigo-900 text-gold-400 rounded-xl px-3.5 py-2 text-center shrink-0 min-w-[74px]">
+                        <div class="text-[10px] uppercase font-bold tracking-wider">${escapeHtml((a.date || '').slice(0, 7))}</div>
+                        <div class="text-lg font-extrabold leading-tight">${escapeHtml((a.date || '').slice(8, 10) || '--')}</div>
+                      </div>
+                      <div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <h3 class="font-bold text-navy-900 text-base">${escapeHtml(a.title)}</h3>
+                          <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800">${escapeHtml(a.audience)}</span>
+                        </div>
+                        <p class="text-xs text-slate-600 mt-1"><strong>Venue:</strong> ${escapeHtml(a.venue)}</p>
+                        ${a.details ? `<p class="text-xs text-slate-500 mt-1">${escapeHtml(a.details)}</p>` : ''}
+                        ${a.link ? `
+                          <button data-hq-link="${a.id}" class="hq-link-btn mt-2 text-xs text-navy-700 font-semibold hover:underline">
+                            View Admin Brief / Packing List ↗
+                          </button>
+                        ` : ''}
+                      </div>
+                    </div>
+                    ${canEdit ? `<button data-del-hq="${a.id}" class="del-hq-btn text-xs text-red-500 hover:underline shrink-0">Delete</button>` : ''}
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </section>
+
+          <!-- 3. UNIT PARADE CALENDAR (VIEWED BY ALL; EDITABLE BY TO / HO / CI) -->
+          <section class="space-y-4">
+            <div>
+              <h2 class="text-xl font-bold text-navy-900">Unit Parade Calendar</h2>
+              <p class="text-xs text-slate-500">Scheduled weekly parades, venues, and overall ICs.</p>
+            </div>
+
+            ${canEdit ? `
+            <details class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+              <summary class="px-5 py-3.5 cursor-pointer font-bold text-sm text-navy-900 flex items-center justify-between hover:bg-slate-50">
+                <span>➕ Schedule Unit Parade</span>
+                <span class="text-xs font-normal text-slate-400">TO / HO / CI</span>
+              </summary>
+              <form id="training-form" class="px-5 pb-5 pt-2 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Training Date</label>
+                  <input type="date" id="tr-date" required class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Training Title / Focus</label>
+                  <input type="text" id="tr-title" required placeholder="e.g. Campcraft & Pioneering Parade" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 mb-1">Overall IC</label>
                   <input type="text" id="tr-ic" required placeholder="e.g. CI Marcus" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
@@ -1548,44 +1392,90 @@
                   <label class="block text-xs font-semibold text-slate-700 mb-1">Venue</label>
                   <input type="text" id="tr-venue" required placeholder="e.g. Parade Square" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
                 </div>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Attire / Remarks</label>
-                <input type="text" id="tr-notes" placeholder="e.g. PT Kit, bring water bottle & rope" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-              </div>
-              <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
-                Add to Training Schedule
-              </button>
-            </form>
-          </div>
-          ` : ''}
-
-          <div class="${canEdit ? 'lg:col-span-2' : ''} space-y-4">
-            <h2 class="text-lg font-bold text-navy-900">Unit Training Schedule (${allTrainings.length})</h2>
-            ${allTrainings.length === 0 ? `
-              <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
-                <p class="text-sm font-semibold text-slate-600">No trainings scheduled yet.</p>
-              </div>
-            ` : allTrainings.map(tr => `
-              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex items-start justify-between gap-4">
-                <div class="flex gap-4 items-start">
-                  <div class="bg-navy-900 text-gold-400 rounded-xl px-3.5 py-2 text-center shrink-0 min-w-[74px]">
-                    <div class="text-[10px] uppercase font-bold tracking-wider">${escapeHtml((tr.date || '').slice(0, 7))}</div>
-                    <div class="text-lg font-extrabold leading-tight">${escapeHtml((tr.date || '').slice(8, 10) || '--')}</div>
-                  </div>
-                  <div>
-                    <h3 class="font-bold text-navy-900 text-base">${escapeHtml(tr.title)}</h3>
-                    <p class="text-xs text-slate-600 mt-1"><strong>IC:</strong> ${escapeHtml(tr.ic)} • <strong>Venue:</strong> ${escapeHtml(tr.venue)}</p>
-                    ${tr.notes ? `<p class="text-xs text-slate-500 mt-1">${escapeHtml(tr.notes)}</p>` : ''}
-                  </div>
+                <div class="md:col-span-2">
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Attire / Remarks</label>
+                  <input type="text" id="tr-notes" placeholder="e.g. PT Kit, bring water bottle & rope" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
                 </div>
-                ${canEdit ? `<button data-del-tr="${tr.id}" class="del-tr-btn text-xs text-red-500 hover:underline shrink-0">Delete</button>` : ''}
+                <div class="md:col-span-2">
+                  <button type="submit" class="bg-navy-800 hover:bg-navy-700 text-white text-sm font-semibold px-6 py-2 rounded-lg transition">
+                    Add to Parade Calendar
+                  </button>
+                </div>
+              </form>
+            </details>
+            ` : ''}
+
+            ${allTrainings.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center">
+                <p class="text-sm font-semibold text-slate-600">No unit parades scheduled yet.</p>
               </div>
-            `).join('')}
-          </div>
+            ` : `
+              <div class="space-y-3">
+                ${allTrainings.map(tr => `
+                  <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex items-start justify-between gap-4">
+                    <div class="flex gap-4 items-start">
+                      <div class="bg-navy-900 text-gold-400 rounded-xl px-3.5 py-2 text-center shrink-0 min-w-[74px]">
+                        <div class="text-[10px] uppercase font-bold tracking-wider">${escapeHtml((tr.date || '').slice(0, 7))}</div>
+                        <div class="text-lg font-extrabold leading-tight">${escapeHtml((tr.date || '').slice(8, 10) || '--')}</div>
+                      </div>
+                      <div>
+                        <h3 class="font-bold text-navy-900 text-base">${escapeHtml(tr.title)}</h3>
+                        <p class="text-xs text-slate-600 mt-1"><strong>IC:</strong> ${escapeHtml(tr.ic)} • <strong>Venue:</strong> ${escapeHtml(tr.venue)}</p>
+                        ${tr.notes ? `<p class="text-xs text-slate-500 mt-1">${escapeHtml(tr.notes)}</p>` : ''}
+                      </div>
+                    </div>
+                    ${canEdit ? `<button data-del-tr="${tr.id}" class="del-tr-btn text-xs text-red-500 hover:underline shrink-0">Delete</button>` : ''}
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </section>
         </div>
       `;
 
+      // Preview Published UTN
+      container.querySelectorAll('.pub-utn-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const item = allTrainingNotices.find(x => x.id === btn.dataset.pubUtn);
+          if (item) openPreviewModal(item.title, `Approved Unit Training Notice • ${item.trainingDate}`, item.url);
+        });
+      });
+
+      // Add HQ Activity
+      const hqForm = document.getElementById('hq-activity-form');
+      if (hqForm) {
+        hqForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          await addDoc(collection(db, 'hqActivities'), {
+            title: document.getElementById('hq-title').value.trim(),
+            date: document.getElementById('hq-date').value,
+            audience: document.getElementById('hq-audience').value.trim(),
+            venue: document.getElementById('hq-venue').value.trim(),
+            link: document.getElementById('hq-link').value.trim(),
+            details: document.getElementById('hq-details').value.trim(),
+            createdBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+            createdAt: serverTimestamp()
+          });
+          hqForm.reset();
+        });
+      }
+
+      container.querySelectorAll('.hq-link-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const item = allHqActivities.find(x => x.id === btn.dataset.hqLink);
+          if (item && item.link) openPreviewModal(item.title, `HQ Activity • ${item.date} • ${item.audience}`, item.link);
+        });
+      });
+
+      container.querySelectorAll('.del-hq-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (confirm('Delete this HQ activity?')) {
+            await deleteDoc(doc(db, 'hqActivities', btn.dataset.delHq));
+          }
+        });
+      });
+
+      // Add Unit Parade
       const trForm = document.getElementById('training-form');
       if (trForm) {
         trForm.addEventListener('submit', async (e) => {
@@ -1605,7 +1495,7 @@
 
       container.querySelectorAll('.del-tr-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
-          if (confirm('Remove this training from the schedule?')) {
+          if (confirm('Remove this parade from the schedule?')) {
             await deleteDoc(doc(db, 'trainings', btn.dataset.delTr));
           }
         });
@@ -1613,10 +1503,627 @@
     }
 
     // ==========================================
+    // TASK MANAGER (TO & HO ASSIGN; CI & CL UPDATE)
+    // ==========================================
+    function renderTaskManager(container) {
+      const isCommand = ['TO', 'HO'].includes(activeRoleView);
+      const assignableUsers = allUsers.filter(u => ['CI', 'CL'].includes(u.role));
+
+      const visibleTasks = allTasks.filter(t => {
+        let matchesAudience = true;
+        if (!isCommand) {
+          matchesAudience =
+            t.assignedTo === currentUserProfile.email ||
+            t.assignedTo === `ALL_${activeRoleView}` ||
+            t.assignedTo === 'ALL_LEADERS';
+        }
+        const matchesStatus = taskFilter === 'All' || t.status === taskFilter;
+        return matchesAudience && matchesStatus;
+      });
+
+      const statusStyles = {
+        'To Do': 'bg-slate-100 text-slate-700',
+        'In Progress': 'bg-blue-100 text-blue-800',
+        'Done': 'bg-emerald-100 text-emerald-800'
+      };
+      const priorityStyles = {
+        'High': 'bg-red-100 text-red-700',
+        'Normal': 'bg-amber-100 text-amber-800',
+        'Low': 'bg-slate-100 text-slate-600'
+      };
+
+      container.innerHTML = `
+        <div class="grid grid-cols-1 ${isCommand ? 'lg:grid-cols-3' : ''} gap-6">
+          ${isCommand ? `
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
+            <h2 class="text-lg font-bold text-navy-900">Assign New Task</h2>
+            <p class="text-xs text-slate-500 mt-0.5 mb-4">Delegate tasks to your CIs and Cadet Leaders.</p>
+            <form id="task-form" class="space-y-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Task Title</label>
+                <input type="text" id="t-title" required placeholder="e.g. Finalize Sec 1 Campcraft Slides" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Assign To</label>
+                <select id="t-assignee" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                  <option value="ALL_CI">All Cadet Inspectors (CIs)</option>
+                  <option value="ALL_CL">All Cadet Leaders (CLs)</option>
+                  <option value="ALL_LEADERS">All CIs & CLs</option>
+                  ${assignableUsers.map(u => `
+                    <option value="${escapeHtml(u.email)}">${escapeHtml(u.rank)} ${escapeHtml(u.name)} (${escapeHtml(u.role)})</option>
+                  `).join('')}
+                </select>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Due Date</label>
+                  <input type="date" id="t-due" required class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Priority</label>
+                  <select id="t-priority" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                    <option value="Normal">Normal</option>
+                    <option value="High">High</option>
+                    <option value="Low">Low</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Details / Instructions</label>
+                <textarea id="t-desc" rows="3" placeholder="Key deliverables or notes..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700"></textarea>
+              </div>
+              <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
+                Assign Task
+              </button>
+            </form>
+          </div>
+          ` : ''}
+
+          <div class="${isCommand ? 'lg:col-span-2' : ''} space-y-4">
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-lg font-bold text-navy-900">${isCommand ? 'Unit Task Board' : 'My Assigned Tasks'} (${visibleTasks.length})</h2>
+                <p class="text-xs text-slate-500">${isCommand ? 'Track progress across all CIs and CLs.' : 'Update task status as you make progress.'}</p>
+              </div>
+              <div class="flex gap-1.5 flex-wrap">
+                ${['All', 'To Do', 'In Progress', 'Done'].map(st => `
+                  <button data-tfilter="${st}" class="tfilter-btn px-3 py-1 rounded-full text-xs font-semibold transition ${
+                    taskFilter === st ? 'bg-navy-900 text-gold-400' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }">${st}</button>
+                `).join('')}
+              </div>
+            </div>
+
+            ${visibleTasks.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+                <p class="text-sm font-semibold text-slate-600">No tasks in this view.</p>
+              </div>
+            ` : visibleTasks.map(t => `
+              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div class="space-y-1.5">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${priorityStyles[t.priority] || priorityStyles.Normal}">${escapeHtml(t.priority || 'Normal')}</span>
+                    <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-navy-900/5 text-navy-800">To: ${escapeHtml(t.assignedToLabel || t.assignedTo)}</span>
+                    ${t.dueDate ? `<span class="text-[11px] text-slate-500">Due: <strong>${escapeHtml(t.dueDate)}</strong></span>` : ''}
+                  </div>
+                  <h3 class="font-bold text-navy-900 text-base ${t.status === 'Done' ? 'line-through text-slate-400' : ''}">${escapeHtml(t.title)}</h3>
+                  ${t.description ? `<p class="text-xs text-slate-600 whitespace-pre-line">${escapeHtml(t.description)}</p>` : ''}
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0">
+                  <select data-task-id="${t.id}" class="task-status-select text-xs font-semibold rounded-lg px-2.5 py-1.5 border border-slate-300 cursor-pointer ${statusStyles[t.status] || statusStyles['To Do']}">
+                    <option value="To Do" ${t.status === 'To Do' ? 'selected' : ''}>To Do</option>
+                    <option value="In Progress" ${t.status === 'In Progress' ? 'selected' : ''}>In Progress</option>
+                    <option value="Done" ${t.status === 'Done' ? 'selected' : ''}>Done</option>
+                  </select>
+                  ${isCommand ? `<button data-del-task="${t.id}" class="del-task-btn text-xs text-red-500 hover:underline px-2">Delete</button>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+
+      container.querySelectorAll('.tfilter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          taskFilter = btn.dataset.tfilter;
+          renderTaskManager(container);
+        });
+      });
+
+      const taskForm = document.getElementById('task-form');
+      if (taskForm) {
+        taskForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const selectEl = document.getElementById('t-assignee');
+          await addDoc(collection(db, 'tasks'), {
+            title: document.getElementById('t-title').value.trim(),
+            assignedTo: selectEl.value,
+            assignedToLabel: selectEl.options[selectEl.selectedIndex].text,
+            dueDate: document.getElementById('t-due').value,
+            priority: document.getElementById('t-priority').value,
+            description: document.getElementById('t-desc').value.trim(),
+            status: 'To Do',
+            createdBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+            createdAt: serverTimestamp()
+          });
+          taskForm.reset();
+        });
+      }
+
+      container.querySelectorAll('.task-status-select').forEach(sel => {
+        sel.addEventListener('change', async (e) => {
+          await updateDoc(doc(db, 'tasks', sel.dataset.taskId), {
+            status: e.target.value,
+            updatedAt: serverTimestamp()
+          });
+        });
+      });
+
+      container.querySelectorAll('.del-task-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (confirm('Delete this task?')) {
+            await deleteDoc(doc(db, 'tasks', btn.dataset.delTask));
+          }
+        });
+      });
+    }
+
+    // ==========================================
+    // ATTENDANCE TRACKER (TO / HO)
+    // ==========================================
+    function renderAttendanceTracker(container) {
+      const currentSession = allAttendance.find(a => a.id === selectedAttendanceId) || allAttendance[0] || null;
+      if (currentSession) selectedAttendanceId = currentSession.id;
+
+      const roleOrder = { CI: 1, CL: 2, Cadet: 3, HO: 4, TO: 5 };
+      const rosterMembers = allUsers
+        .filter(u => attendanceRoleFilter === 'All' ? ['CI', 'CL', 'Cadet'].includes(u.role) : u.role === attendanceRoleFilter)
+        .sort((a, b) => (roleOrder[a.role] || 9) - (roleOrder[b.role] || 9) || (a.name || '').localeCompare(b.name || ''));
+
+      function getOverallPct(email) {
+        let marked = 0, present = 0;
+        allAttendance.forEach(sess => {
+          const st = sess.records?.[email];
+          if (st) { marked++; if (st === 'Present') present++; }
+        });
+        return marked === 0 ? '—' : `${Math.round((present / marked) * 100)}% (${present}/${marked})`;
+      }
+
+      let sessionPresent = 0, sessionVR = 0, sessionAbsent = 0;
+      if (currentSession) {
+        rosterMembers.forEach(u => {
+          const st = currentSession.records?.[u.email];
+          if (st === 'Present') sessionPresent++;
+          else if (st === 'VR/MC') sessionVR++;
+          else if (st === 'Absent') sessionAbsent++;
+        });
+      }
+      const sessionPct = rosterMembers.length > 0 && currentSession
+        ? Math.round((sessionPresent / rosterMembers.length) * 100)
+        : 0;
+
+      container.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div class="space-y-4">
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <h2 class="text-base font-bold text-navy-900">New Parade Roll Call</h2>
+              <p class="text-xs text-slate-500 mt-0.5 mb-3">Create a session to mark unit attendance.</p>
+              <form id="att-session-form" class="space-y-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Parade Date</label>
+                  <input type="date" id="att-date" required value="${new Date().toISOString().split('T')[0]}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Session Name</label>
+                  <input type="text" id="att-title" required placeholder="e.g. Friday Parade #4" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2 rounded-lg transition">
+                  + Create Session
+                </button>
+              </form>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="text-sm font-bold text-navy-900">Past Sessions (${allAttendance.length})</h3>
+                ${allAttendance.length > 0 ? `<button id="export-att-btn" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-3 py-1 rounded-lg transition">Export CSV</button>` : ''}
+              </div>
+              ${allAttendance.length === 0 ? `
+                <p class="text-xs text-slate-400 text-center py-4">No sessions logged yet.</p>
+              ` : `
+                <div class="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  ${allAttendance.map(s => `
+                    <div data-select-sess="${s.id}" class="sess-item cursor-pointer rounded-xl p-3 border transition flex items-center justify-between gap-2 ${
+                      s.id === currentSession?.id ? 'bg-navy-900 text-white border-navy-900' : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-navy-900'
+                    }">
+                      <div class="truncate">
+                        <div class="text-xs font-bold truncate">${escapeHtml(s.title)}</div>
+                        <div class="text-[11px] ${s.id === currentSession?.id ? 'text-gold-400' : 'text-slate-500'}">${escapeHtml(s.date)}</div>
+                      </div>
+                      <button data-del-sess="${s.id}" class="del-sess-btn text-[11px] ${s.id === currentSession?.id ? 'text-red-300 hover:text-red-200' : 'text-red-500 hover:underline'} shrink-0">Delete</button>
+                    </div>
+                  `).join('')}
+                </div>
+              `}
+            </div>
+          </div>
+
+          <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+            ${!currentSession ? `
+              <div class="text-center py-12">
+                <p class="text-sm font-semibold text-slate-600">Select or create a parade session on the left to start taking attendance.</p>
+              </div>
+            ` : `
+              <div class="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-200">
+                <div>
+                  <span class="text-xs font-bold text-navy-700 uppercase">${escapeHtml(currentSession.date)}</span>
+                  <h2 class="text-xl font-bold text-navy-900">${escapeHtml(currentSession.title)}</h2>
+                  <p class="text-xs text-slate-500 mt-1">
+                    Present: <strong class="text-emerald-700">${sessionPresent}</strong> •
+                    VR/MC: <strong class="text-amber-600">${sessionVR}</strong> •
+                    Absent: <strong class="text-red-600">${sessionAbsent}</strong> •
+                    Turnout: <strong class="text-navy-900">${sessionPct}%</strong>
+                  </p>
+                </div>
+
+                <div class="flex items-center gap-2 flex-wrap">
+                  <select id="att-role-filter" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                    <option value="All" ${attendanceRoleFilter === 'All' ? 'selected' : ''}>All Cadets, CLs & CIs</option>
+                    <option value="Cadet" ${attendanceRoleFilter === 'Cadet' ? 'selected' : ''}>Cadets Only (Sec 1-2)</option>
+                    <option value="CL" ${attendanceRoleFilter === 'CL' ? 'selected' : ''}>Cadet Leaders Only</option>
+                    <option value="CI" ${attendanceRoleFilter === 'CI' ? 'selected' : ''}>Cadet Inspectors Only</option>
+                  </select>
+                  <button id="mark-all-present-btn" class="text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold px-3 py-1.5 rounded-lg transition">
+                    Mark All Present
+                  </button>
+                </div>
+              </div>
+
+              ${rosterMembers.length === 0 ? `
+                <div class="text-center py-10">
+                  <p class="text-sm font-semibold text-slate-600">No cadets, CLs, or CIs in the roster yet.</p>
+                </div>
+              ` : `
+                <div class="overflow-x-auto mt-4">
+                  <table class="w-full text-left text-sm">
+                    <thead>
+                      <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
+                        <th class="py-2 pr-3">Member</th>
+                        <th class="py-2 px-3">Role</th>
+                        <th class="py-2 px-3">Overall</th>
+                        <th class="py-2 pl-3 text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${rosterMembers.map(u => {
+                        const st = currentSession.records?.[u.email] || '';
+                        return `
+                          <tr class="hover:bg-slate-50">
+                            <td class="py-3 pr-3 font-semibold text-navy-900">${escapeHtml(u.rank)} ${escapeHtml(u.name)}</td>
+                            <td class="py-3 px-3"><span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${escapeHtml(u.role)}</span></td>
+                            <td class="py-3 px-3 text-xs text-slate-500">${getOverallPct(u.email)}</td>
+                            <td class="py-3 pl-3 text-right whitespace-nowrap">
+                              <div class="inline-flex rounded-lg border border-slate-200 overflow-hidden">
+                                ${['Present', 'VR/MC', 'Absent'].map(opt => {
+                                  const activeStyle = opt === 'Present'
+                                    ? 'bg-emerald-600 text-white'
+                                    : opt === 'VR/MC'
+                                      ? 'bg-amber-500 text-white'
+                                      : 'bg-red-600 text-white';
+                                  return `
+                                    <button data-att-email="${escapeHtml(u.email)}" data-att-val="${opt}" class="att-mark-btn px-2.5 py-1 text-[11px] font-semibold transition ${
+                                      st === opt ? activeStyle : 'bg-white text-slate-600 hover:bg-slate-100'
+                                    }">${opt}</button>
+                                  `;
+                                }).join('')}
+                              </div>
+                            </td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `}
+            `}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('att-session-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const docRef = await addDoc(collection(db, 'attendance'), {
+          date: document.getElementById('att-date').value,
+          title: document.getElementById('att-title').value.trim(),
+          records: {},
+          createdBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+          createdAt: serverTimestamp()
+        });
+        selectedAttendanceId = docRef.id;
+        e.target.reset();
+      });
+
+      container.querySelectorAll('.sess-item').forEach(el => {
+        el.addEventListener('click', (e) => {
+          if (e.target.classList.contains('del-sess-btn')) return;
+          selectedAttendanceId = el.dataset.selectSess;
+          renderAttendanceTracker(container);
+        });
+      });
+
+      container.querySelectorAll('.del-sess-btn').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (confirm('Delete this parade attendance session?')) {
+            await deleteDoc(doc(db, 'attendance', btn.dataset.delSess));
+          }
+        });
+      });
+
+      const roleFilterEl = document.getElementById('att-role-filter');
+      if (roleFilterEl) {
+        roleFilterEl.addEventListener('change', (e) => {
+          attendanceRoleFilter = e.target.value;
+          renderAttendanceTracker(container);
+        });
+      }
+
+      container.querySelectorAll('.att-mark-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (!currentSession) return;
+          const updatedRecords = { ...(currentSession.records || {}), [btn.dataset.attEmail]: btn.dataset.attVal };
+          await updateDoc(doc(db, 'attendance', currentSession.id), {
+            records: updatedRecords,
+            updatedAt: serverTimestamp()
+          });
+        });
+      });
+
+      const markAllBtn = document.getElementById('mark-all-present-btn');
+      if (markAllBtn && currentSession) {
+        markAllBtn.addEventListener('click', async () => {
+          const updatedRecords = { ...(currentSession.records || {}) };
+          rosterMembers.forEach(u => { updatedRecords[u.email] = 'Present'; });
+          await updateDoc(doc(db, 'attendance', currentSession.id), {
+            records: updatedRecords,
+            updatedAt: serverTimestamp()
+          });
+        });
+      }
+
+      const exportBtn = document.getElementById('export-att-btn');
+      if (exportBtn) {
+        exportBtn.addEventListener('click', () => {
+          const rows = [['Date', 'Session', 'Rank', 'Name', 'Role', 'Email', 'Status']];
+          allAttendance.forEach(sess => {
+            allUsers.filter(u => ['CI', 'CL', 'Cadet'].includes(u.role)).forEach(u => {
+              rows.push([
+                sess.date || '', sess.title || '', u.rank || '', u.name || '', u.role || '', u.email || '',
+                sess.records?.[u.email] || 'Unmarked'
+              ]);
+            });
+          });
+          downloadCSV(`SPS_NPCC_Attendance_${new Date().toISOString().split('T')[0]}.csv`, rows);
+        });
+      }
+    }
+
+    // ==========================================
+    // UNIT BUDGET TRACKER (TO / HO)
+    // ==========================================
+    function renderBudgetTracker(container) {
+      const allocation = Number(budgetSettings.annualAllocation || 0);
+      const totalSpent = allBudgetItems.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+      const remaining = allocation - totalSpent;
+      const pendingClaims = allBudgetItems.filter(i => i.status === 'Pending Claim').length;
+
+      const categories = ['All', 'Campcraft', 'Drills & Equipment', 'Welfare', 'Transport', 'Events', 'Misc'];
+      const filtered = allBudgetItems.filter(i => budgetCatFilter === 'All' || i.category === budgetCatFilter);
+
+      const statusBadge = {
+        'Approved': 'bg-blue-100 text-blue-800',
+        'Pending Claim': 'bg-amber-100 text-amber-800',
+        'Reimbursed': 'bg-emerald-100 text-emerald-800'
+      };
+
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <div class="flex items-center justify-between">
+                <p class="text-xs font-semibold text-slate-500 uppercase">Annual Allocation</p>
+                <button id="edit-alloc-btn" class="text-[11px] text-navy-700 font-semibold hover:underline">Edit</button>
+              </div>
+              <p class="text-2xl font-extrabold text-navy-900 mt-1">${formatSGD(allocation)}</p>
+              <p class="text-[11px] text-slate-400 mt-1">FY ${escapeHtml(budgetSettings.academicYear || new Date().getFullYear())}</p>
+            </div>
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Total Logged</p>
+              <p class="text-2xl font-extrabold text-blue-700 mt-1">${formatSGD(totalSpent)}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${allocation > 0 ? Math.round((totalSpent / allocation) * 100) : 0}% of budget used</p>
+            </div>
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Remaining Balance</p>
+              <p class="text-2xl font-extrabold ${remaining >= 0 ? 'text-emerald-700' : 'text-red-600'} mt-1">${formatSGD(remaining)}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${remaining >= 0 ? 'Within budget' : 'Over budget'}</p>
+            </div>
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Pending Claims</p>
+              <p class="text-2xl font-extrabold text-amber-600 mt-1">${pendingClaims}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${allBudgetItems.length} total entries</p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
+              <h2 class="text-lg font-bold text-navy-900">Log Expense / Claim</h2>
+              <p class="text-xs text-slate-500 mt-0.5 mb-4">Record purchases, logistics, and reimbursement claims.</p>
+              <form id="budget-form" class="space-y-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Description</label>
+                  <input type="text" id="b-title" required placeholder="e.g. Manila Ropes for Sec 1 Campcraft" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Amount (S$)</label>
+                    <input type="number" step="0.01" min="0" id="b-amount" required placeholder="45.50" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Date</label>
+                    <input type="date" id="b-date" required value="${new Date().toISOString().split('T')[0]}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Category</label>
+                    <select id="b-cat" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                      ${categories.filter(c => c !== 'All').map(c => `<option value="${c}">${c}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Status</label>
+                    <select id="b-status" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                      <option value="Pending Claim">Pending Claim</option>
+                      <option value="Approved">Approved</option>
+                      <option value="Reimbursed">Reimbursed</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Receipt / Remarks (Optional)</label>
+                  <input type="text" id="b-remarks" placeholder="e.g. Receipt #1042, claimed by CI Ryan" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
+                  Add Entry
+                </button>
+              </form>
+            </div>
+
+            <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+              <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 class="text-lg font-bold text-navy-900">Expense Ledger (${filtered.length})</h2>
+                  <p class="text-xs text-slate-500">Filter by category or export for school finance reporting.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                  <select id="budget-cat-filter" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                    ${categories.map(c => `<option value="${c}" ${budgetCatFilter === c ? 'selected' : ''}>${c === 'All' ? 'All Categories' : c}</option>`).join('')}
+                  </select>
+                  <button id="export-budget-btn" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-3 py-1.5 rounded-lg transition">
+                    Export CSV
+                  </button>
+                </div>
+              </div>
+
+              ${filtered.length === 0 ? `
+                <div class="text-center py-10 border border-dashed border-slate-200 rounded-xl">
+                  <p class="text-sm font-semibold text-slate-600">No budget entries yet.</p>
+                </div>
+              ` : `
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-sm">
+                    <thead>
+                      <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
+                        <th class="py-2 pr-3">Item</th>
+                        <th class="py-2 px-3">Amount</th>
+                        <th class="py-2 px-3">Status</th>
+                        <th class="py-2 pl-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${filtered.map(item => `
+                        <tr class="hover:bg-slate-50">
+                          <td class="py-3 pr-3">
+                            <div class="font-semibold text-navy-900">${escapeHtml(item.title)}</div>
+                            <div class="text-[11px] text-slate-500">${escapeHtml(item.date)} • ${escapeHtml(item.category)}${item.remarks ? ` • ${escapeHtml(item.remarks)}` : ''}</div>
+                          </td>
+                          <td class="py-3 px-3 font-bold text-navy-900 whitespace-nowrap">${formatSGD(item.amount)}</td>
+                          <td class="py-3 px-3">
+                            <select data-budget-id="${item.id}" class="budget-status-sel text-[11px] font-semibold rounded-lg px-2 py-1 border border-slate-200 cursor-pointer ${statusBadge[item.status] || statusBadge['Pending Claim']}">
+                              <option value="Pending Claim" ${item.status === 'Pending Claim' ? 'selected' : ''}>Pending Claim</option>
+                              <option value="Approved" ${item.status === 'Approved' ? 'selected' : ''}>Approved</option>
+                              <option value="Reimbursed" ${item.status === 'Reimbursed' ? 'selected' : ''}>Reimbursed</option>
+                            </select>
+                          </td>
+                          <td class="py-3 pl-3 text-right">
+                            <button data-del-budget="${item.id}" class="del-budget-btn text-xs text-red-500 hover:underline">Delete</button>
+                          </td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `}
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('edit-alloc-btn').addEventListener('click', async () => {
+        const val = prompt('Enter Annual Unit Budget Allocation (in S$):', String(allocation));
+        if (val === null) return;
+        const parsed = parseFloat(val);
+        if (isNaN(parsed) || parsed < 0) { alert('Please enter a valid number.'); return; }
+        await setDoc(doc(db, 'settings', 'unitBudget'), {
+          annualAllocation: parsed,
+          academicYear: String(new Date().getFullYear()),
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      });
+
+      document.getElementById('budget-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await addDoc(collection(db, 'budgetItems'), {
+          title: document.getElementById('b-title').value.trim(),
+          amount: parseFloat(document.getElementById('b-amount').value) || 0,
+          date: document.getElementById('b-date').value,
+          category: document.getElementById('b-cat').value,
+          status: document.getElementById('b-status').value,
+          remarks: document.getElementById('b-remarks').value.trim(),
+          addedBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+          createdAt: serverTimestamp()
+        });
+        e.target.reset();
+        document.getElementById('b-date').value = new Date().toISOString().split('T')[0];
+      });
+
+      document.getElementById('budget-cat-filter').addEventListener('change', (e) => {
+        budgetCatFilter = e.target.value;
+        renderBudgetTracker(container);
+      });
+
+      container.querySelectorAll('.budget-status-sel').forEach(sel => {
+        sel.addEventListener('change', async (e) => {
+          await updateDoc(doc(db, 'budgetItems', sel.dataset.budgetId), {
+            status: e.target.value,
+            updatedAt: serverTimestamp()
+          });
+        });
+      });
+
+      container.querySelectorAll('.del-budget-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (confirm('Delete this budget entry?')) {
+            await deleteDoc(doc(db, 'budgetItems', btn.dataset.delBudget));
+          }
+        });
+      });
+
+      document.getElementById('export-budget-btn').addEventListener('click', () => {
+        const rows = [['Date', 'Description', 'Category', 'Amount (SGD)', 'Status', 'Remarks', 'Logged By']];
+        allBudgetItems.forEach(i => {
+          rows.push([i.date || '', i.title || '', i.category || '', Number(i.amount || 0).toFixed(2), i.status || '', i.remarks || '', i.addedBy || '']);
+        });
+        downloadCSV(`SPS_NPCC_Budget_${new Date().toISOString().split('T')[0]}.csv`, rows);
+      });
+    }
+
+    // ==========================================
     // HARD SKILLS HUB (GOOGLE DRIVE)
     // ==========================================
     function renderHardSkillsHub(container) {
-      const canCurate = ['HO', 'CI', 'CL'].includes(activeRoleView);
+      const canCurate = ['TO', 'HO', 'CI', 'CL'].includes(activeRoleView);
       const categories = ['All', 'Drills', 'Knots', 'Lashing'];
       const catBadgeColors = {
         Drills: 'bg-blue-100 text-blue-800',
@@ -1665,7 +2172,7 @@
           <details class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
             <summary class="px-6 py-4 cursor-pointer font-bold text-sm text-navy-900 flex items-center justify-between hover:bg-slate-50">
               <span>➕ Add New Hard Skill Material (Google Drive / YouTube)</span>
-              <span class="text-xs font-normal text-slate-400">HO / CI / CL</span>
+              <span class="text-xs font-normal text-slate-400">TO / HO / CI / CL</span>
             </summary>
             <form id="add-resource-form" class="px-6 pb-6 pt-2 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
@@ -1788,11 +2295,18 @@
     }
 
     // ==========================================
-    // CADET REFLECTION BOARD
+    // REFLECTION BOARD (TO, HO, CI, CADETS POST; TO, HO, CI COMMENT)
     // ==========================================
     function renderReflectionBoard(container) {
-      const canReply = activeRoleView === 'HO';
-      const canPost = ['Cadet', 'CL', 'HO'].includes(activeRoleView);
+      const canComment = ['TO', 'HO', 'CI'].includes(activeRoleView);
+      const canModerate = ['TO', 'HO'].includes(activeRoleView);
+      const canPost = ['TO', 'HO', 'CI', 'CL', 'Cadet'].includes(activeRoleView);
+
+      const replyBadgeColor = (role) => {
+        if (role === 'TO') return 'bg-purple-900 text-gold-400';
+        if (role === 'CI') return 'bg-blue-700 text-white';
+        return 'bg-navy-900 text-gold-400';
+      };
 
       container.innerHTML = `
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -1837,29 +2351,32 @@
                     </div>
                     <h3 class="text-xs font-bold text-navy-700 uppercase tracking-wide mt-1">${escapeHtml(post.topic)}</h3>
                   </div>
-                  ${canReply ? `<button data-del-ref="${post.id}" class="del-ref-btn text-xs text-red-500 hover:underline shrink-0">Delete</button>` : ''}
+                  ${canModerate ? `<button data-del-ref="${post.id}" class="del-ref-btn text-xs text-red-500 hover:underline shrink-0">Delete</button>` : ''}
                 </div>
 
                 <p class="text-sm text-slate-700 whitespace-pre-line leading-relaxed">${escapeHtml(post.body)}</p>
 
                 ${(post.comments && post.comments.length > 0) ? `
                   <div class="bg-amber-50/70 border border-amber-200/80 rounded-xl p-3.5 space-y-2.5">
-                    ${post.comments.map(c => `
-                      <div>
-                        <div class="flex items-center gap-2">
-                          <span class="text-[11px] font-bold bg-navy-900 text-gold-400 px-2 py-0.5 rounded">HO Reply</span>
-                          <span class="text-xs font-semibold text-navy-900">${escapeHtml(c.authorName)}</span>
-                          <span class="text-[11px] text-slate-400">${escapeHtml(c.dateLabel || '')}</span>
+                    ${post.comments.map(c => {
+                      const roleTag = c.authorRole || 'HO';
+                      return `
+                        <div>
+                          <div class="flex items-center gap-2">
+                            <span class="text-[11px] font-bold px-2 py-0.5 rounded ${replyBadgeColor(roleTag)}">${escapeHtml(roleTag)} Reply</span>
+                            <span class="text-xs font-semibold text-navy-900">${escapeHtml(c.authorName)}</span>
+                            <span class="text-[11px] text-slate-400">${escapeHtml(c.dateLabel || '')}</span>
+                          </div>
+                          <p class="text-xs text-slate-700 mt-1 leading-relaxed">${escapeHtml(c.text)}</p>
                         </div>
-                        <p class="text-xs text-slate-700 mt-1 leading-relaxed">${escapeHtml(c.text)}</p>
-                      </div>
-                    `).join('')}
+                      `;
+                    }).join('')}
                   </div>
                 ` : ''}
 
-                ${canReply ? `
+                ${canComment ? `
                   <form data-reply-id="${post.id}" class="ho-reply-form flex gap-2 pt-1">
-                    <input type="text" required placeholder="Write an encouraging HO comment..." class="flex-1 border border-slate-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-navy-700" />
+                    <input type="text" required placeholder="Write a ${escapeHtml(activeRoleView)} comment..." class="flex-1 border border-slate-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-navy-700" />
                     <button type="submit" class="bg-navy-800 hover:bg-navy-700 text-white text-xs font-semibold px-4 py-1.5 rounded-lg transition shrink-0">
                       Comment
                     </button>
@@ -1898,6 +2415,7 @@
           await updateDoc(doc(db, 'reflections', form.dataset.replyId), {
             comments: arrayUnion({
               authorName: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+              authorRole: activeRoleView,
               text,
               dateLabel: today
             })
@@ -1916,7 +2434,7 @@
     }
 
     // ==========================================
-    // ADMIN PANEL
+    // ADMIN PANEL (SOLE WEBSITE ADMIN CONTROLS)
     // ==========================================
     function renderAdminPanel(container) {
       const roleOrder = { TO: 1, HO: 2, CI: 3, CL: 4, Cadet: 5 };
@@ -1954,7 +2472,7 @@
               </div>
               <label class="flex items-center gap-2 pt-1 cursor-pointer">
                 <input type="checkbox" id="f-admin" class="rounded border-slate-300 text-navy-800" />
-                <span class="text-xs font-medium text-slate-700">Grant Admin Rights (can manage roster & roles)</span>
+                <span class="text-xs font-medium text-slate-700">Grant Website Admin Controls</span>
               </label>
               <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
                 Save Member
@@ -1975,7 +2493,7 @@
                   <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
                     <th class="py-2 pr-3">Member</th>
                     <th class="py-2 px-3">Role</th>
-                    <th class="py-2 px-3">Admin</th>
+                    <th class="py-2 px-3">Website Admin</th>
                     <th class="py-2 pl-3 text-right">Action</th>
                   </tr>
                 </thead>
