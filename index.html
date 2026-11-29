@@ -62,7 +62,6 @@
 
   <!-- MAIN APP SHELL -->
   <div id="app-shell" class="hidden min-h-screen flex flex-col">
-    <!-- Top Navbar -->
     <header class="bg-navy-900 text-white shadow-md">
       <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-3">
@@ -74,7 +73,6 @@
         </div>
 
         <div class="flex items-center gap-3">
-          <!-- Admin-only Role Previewer -->
           <div id="preview-role-wrap" class="hidden flex items-center gap-2 bg-navy-800 px-3 py-1.5 rounded-lg border border-navy-700">
             <span class="text-[11px] text-gold-400 font-semibold uppercase">View as:</span>
             <select id="preview-role-select" class="bg-transparent text-xs text-white focus:outline-none cursor-pointer">
@@ -92,22 +90,20 @@
         </div>
       </div>
 
-      <!-- Dynamic Role Navigation Tabs -->
       <nav class="bg-navy-800 border-t border-white/10">
         <div id="nav-tabs" class="max-w-6xl mx-auto px-4 flex gap-1 overflow-x-auto"></div>
       </nav>
     </header>
 
-    <!-- Main Content Area -->
     <main id="main-content" class="max-w-6xl w-full mx-auto px-4 py-6 flex-1"></main>
   </div>
 
-  <!-- RESOURCE PREVIEW MODAL -->
+  <!-- DOCUMENT / DRIVE PREVIEW MODAL -->
   <div id="preview-modal" class="hidden fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full h-[85vh] flex flex-col overflow-hidden">
       <div class="bg-navy-900 text-white px-5 py-3 flex items-center justify-between gap-3">
         <div class="truncate">
-          <h3 id="modal-title" class="font-bold text-sm truncate">Resource Preview</h3>
+          <h3 id="modal-title" class="font-bold text-sm truncate">Preview</h3>
           <p id="modal-meta" class="text-[11px] text-slate-300 truncate"></p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
@@ -157,35 +153,43 @@
     let allUsers = [];
     let allResources = [];
     let allReflections = [];
+    let allLessonPlans = [];
+    let allTasks = [];
+    let allTrainings = [];
 
     let skillFilter = 'All';
     let skillSearch = '';
+    let lpFilter = 'All';
+    let taskFilter = 'All';
 
     let unsubscribes = [];
 
     // Role -> Tabs Configuration
     const ROLE_TABS = {
       HO: [
-        { id: 'hardskills', label: 'Hard Skills Hub' },
-        { id: 'reflections', label: 'Reflection Board' },
+        { id: 'overview', label: 'Command Overview' },
         { id: 'tasks', label: 'Task Manager' },
-        { id: 'overview', label: 'Command Overview' }
-      ],
-      TO: [
-        { id: 'attendance', label: 'Attendance' },
-        { id: 'budget', label: 'Budget Tracker' },
-        { id: 'overview', label: 'Unit Overview' }
-      ],
-      CI: [
-        { id: 'hardskills', label: 'Hard Skills Hub' },
         { id: 'vetting', label: 'Lesson Plan Vetting' },
         { id: 'training', label: 'Training Planner' },
-        { id: 'tasks', label: 'My Tasks' }
+        { id: 'reflections', label: 'Reflection Board' },
+        { id: 'hardskills', label: 'Hard Skills Hub' }
+      ],
+      TO: [
+        { id: 'overview', label: 'Unit Overview' },
+        { id: 'attendance', label: 'Attendance' },
+        { id: 'budget', label: 'Budget Tracker' }
+      ],
+      CI: [
+        { id: 'vetting', label: 'Lesson Plan Vetting' },
+        { id: 'training', label: 'Training Planner' },
+        { id: 'tasks', label: 'My Tasks' },
+        { id: 'hardskills', label: 'Hard Skills Hub' }
       ],
       CL: [
-        { id: 'hardskills', label: 'Hard Skills Hub' },
         { id: 'lessonplans', label: 'Submit Lesson Plans' },
-        { id: 'tasks', label: 'My Tasks' }
+        { id: 'tasks', label: 'My Tasks' },
+        { id: 'training', label: 'Training Schedule' },
+        { id: 'hardskills', label: 'Hard Skills Hub' }
       ],
       Cadet: [
         { id: 'hardskills', label: 'Hard Skills Hub' },
@@ -206,30 +210,24 @@
     function formatDate(ts) {
       if (!ts) return 'Just now';
       const d = ts.toDate ? ts.toDate() : new Date(ts);
+      if (isNaN(d.getTime())) return String(ts);
       return d.toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric' });
+    }
+
+    function getMillis(ts) {
+      if (!ts) return 0;
+      if (ts.toMillis) return ts.toMillis();
+      const d = new Date(ts);
+      return isNaN(d.getTime()) ? 0 : d.getTime();
     }
 
     function getEmbedUrl(rawUrl) {
       const url = (rawUrl || '').trim();
-      // Google Drive File
       const driveFile = url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
-      if (driveFile) return `https://drive.google.com/file/d/${driveFile[1]}/preview`;
+      if (driveFile) return `https://drive.google.com/file/d/${driveFile[1]}/preview`;  const driveOpen = url.match(/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/); if (driveOpen) return `https://drive.google.com/file/d/${driveOpen[1]}/preview`;
 
-      // Google Drive Open?id=
-      const driveOpen = url.match(/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/);
-      if (driveOpen) return `https://drive.google.com/file/d/${driveOpen[1]}/preview`;
-
-      // Google Drive Folder
       const driveFolder = url.match(/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([a-zA-Z0-9_-]+)/);
-      if (driveFolder) return `https://drive.google.com/embeddedfolderview?id=${driveFolder[1]}#list`;
-
-      // Google Docs / Slides / Sheets
-      const gDoc = url.match(/docs\.google\.com\/(document|presentation|spreadsheets)\/d\/([a-zA-Z0-9_-]+)/);
-      if (gDoc) return `https://docs.google.com/${gDoc[1]}/d/${gDoc[2]}/preview`;
-
-      // YouTube
-      const yt = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
-      if (yt) return `https://www.youtube.com/embed/${yt[1]}`;
+      if (driveFolder) return `https://drive.google.com/embeddedfolderview?id=${driveFolder[1]}#list`;  const gDoc = url.match(/docs\.google\.com\/(document\vert{}presentation\vert{}spreadsheets)\/d\/([a-zA-Z0-9_-]+)/); if (gDoc) return `https://docs.google.com/${gDoc[1]}/d/${gDoc[2]}/preview`;  const yt = url.match(/(?:youtube\.com\/watch\?v=\vert{}youtu\.be\/)([a-zA-Z0-9_-]{11})/); if (yt) return `https://www.youtube.com/embed/${yt[1]}`;
 
       return url;
     }
@@ -237,11 +235,11 @@
     // Modal Controls
     const modal = document.getElementById('preview-modal');
     const modalIframe = document.getElementById('modal-iframe');
-    function openPreviewModal(resource) {
-      document.getElementById('modal-title').textContent = resource.title;
-      document.getElementById('modal-meta').textContent = `${resource.category} • Added by ${resource.addedByName || 'Unit'}`;
-      document.getElementById('modal-external-link').href = resource.url;
-      modalIframe.src = getEmbedUrl(resource.url);
+    function openPreviewModal(title, meta, url) {
+      document.getElementById('modal-title').textContent = title;
+      document.getElementById('modal-meta').textContent = meta;
+      document.getElementById('modal-external-link').href = url;
+      modalIframe.src = getEmbedUrl(url);
       modal.classList.remove('hidden');
     }
     function closePreviewModal() {
@@ -333,7 +331,7 @@
 
       activeRoleView = currentUserProfile.role;
       document.getElementById('user-subtitle').textContent =
-        `${currentUserProfile.rank} ${currentUserProfile.name} • ${currentUserProfile.role}${currentUserProfile.isAdmin ? ' (Admin)' : ''}`;
+        `${currentUserProfile.rank}${currentUserProfile.name} • ${currentUserProfile.role}${currentUserProfile.isAdmin ? ' (Admin)' : ''}`;
 
       const previewWrap = document.getElementById('preview-role-wrap');
       if (currentUserProfile.isAdmin) {
@@ -362,16 +360,46 @@
       unsubscribes.push(
         onSnapshot(query(collection(db, 'reflections'), orderBy('createdAt', 'desc')), (snap) => {
           allReflections = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-          if (activeTab === 'reflections') renderContent();
+          if (['reflections', 'overview'].includes(activeTab)) renderContent();
         })
       );
 
-      // 3. Unit Roster (Admin only)
-      if (currentUserProfile?.isAdmin) {
+      // 3. Lesson Plans
+      unsubscribes.push(
+        onSnapshot(collection(db, 'lessonPlans'), (snap) => {
+          allLessonPlans = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => getMillis(b.updatedAt || b.createdAt) - getMillis(a.updatedAt || a.createdAt));
+          if (['lessonplans', 'vetting', 'overview'].includes(activeTab)) renderContent();
+        })
+      );
+
+      // 4. Tasks
+      unsubscribes.push(
+        onSnapshot(collection(db, 'tasks'), (snap) => {
+          allTasks = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
+          if (['tasks', 'overview'].includes(activeTab)) renderContent();
+        })
+      );
+
+      // 5. Trainings
+      unsubscribes.push(
+        onSnapshot(collection(db, 'trainings'), (snap) => {
+          allTrainings = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+          if (['training', 'overview'].includes(activeTab)) renderContent();
+        })
+      );
+
+      // 6. Unit Roster (for Admin, HO, CI, TO)
+      if (currentUserProfile?.isAdmin || ['HO', 'CI', 'TO'].includes(currentUserProfile?.role)) {
         unsubscribes.push(
           onSnapshot(collection(db, 'users'), (snap) => {
             allUsers = snap.docs.map(d => ({ email: d.id, ...d.data() }));
-            if (activeTab === 'admin') renderContent();
+            if (['admin', 'tasks', 'overview'].includes(activeTab)) renderContent();
           })
         );
       }
@@ -389,11 +417,7 @@
       const navEl = document.getElementById('nav-tabs');
       const tabs = getVisibleTabs();
       navEl.innerHTML = tabs.map(t => `
-        <button data-tab="${t.id}" class="tab-btn whitespace-nowrap px-4 py-3 text-xs font-semibold border-b-2 transition ${
-          activeTab === t.id
-            ? 'border-gold-400 text-gold-400'
-            : 'border-transparent text-slate-300 hover:text-white'
-        }">${t.label}</button>
+        <button data-tab="${t.id}" class="tab-btn whitespace-nowrap px-4 py-3 text-xs font-semibold border-b-2 transition ${ activeTab === t.id ? 'border-gold-400 text-gold-400' : 'border-transparent text-slate-300 hover:text-white' }">${t.label}</button>
       `).join('');
 
       navEl.querySelectorAll('.tab-btn').forEach(btn => {
@@ -409,25 +433,20 @@
     function renderContent() {
       const main = document.getElementById('main-content');
 
-      if (activeTab === 'hardskills') {
-        renderHardSkillsHub(main);
-        return;
-      }
-      if (activeTab === 'reflections') {
-        renderReflectionBoard(main);
-        return;
-      }
-      if (activeTab === 'admin' && currentUserProfile?.isAdmin) {
-        renderAdminPanel(main);
-        return;
+      switch (activeTab) {
+        case 'overview': return renderCommandOverview(main);
+        case 'tasks': return renderTaskManager(main);
+        case 'vetting': return renderLessonPlanVetting(main);
+        case 'lessonplans': return renderSubmitLessonPlans(main);
+        case 'training': return renderTrainingPlanner(main);
+        case 'hardskills': return renderHardSkillsHub(main);
+        case 'reflections': return renderReflectionBoard(main);
+        case 'admin':
+          if (currentUserProfile?.isAdmin) return renderAdminPanel(main);
+          break;
       }
 
       const placeholders = {
-        overview: { title: 'Command Overview', phase: 'Phase 3', desc: 'High-level unit summary: pending lesson plans, active tasks, and recent cadet reflections.' },
-        tasks: { title: 'Task Manager', phase: 'Phase 3', desc: 'Assign, track, and complete unit tasks across CIs and Cadet Leaders.' },
-        vetting: { title: 'Lesson Plan Vetting Queue', phase: 'Phase 3', desc: 'CIs review CL lesson plan submissions, leave feedback, and approve trainings.' },
-        training: { title: 'Training Planner', phase: 'Phase 3', desc: 'Coordinate upcoming parade dates, IC rosters, and training schedules.' },
-        lessonplans: { title: 'Submit Lesson Plans', phase: 'Phase 3', desc: 'CLs submit Google Drive lesson plans and curate hard skill materials.' },
         attendance: { title: 'Attendance Tracker', phase: 'Phase 4', desc: 'TOs log parade attendance, view percentages, and export reports.' },
         budget: { title: 'Unit Budget Tracker', phase: 'Phase 4', desc: 'TOs track annual allocations, claims, remaining balance, and CSV exports.' }
       };
@@ -443,442 +462,301 @@
     }
 
     // ==========================================
-    // PHASE 2A: HARD SKILLS HUB (GOOGLE DRIVE)
+    // PHASE 3A: COMMAND OVERVIEW (HO / TO)
     // ==========================================
-    function renderHardSkillsHub(container) {
-      const canCurate = ['HO', 'CI', 'CL'].includes(activeRoleView);
-      const categories = ['All', 'Drills', 'Knots', 'Lashing'];
-      const catBadgeColors = {
-        Drills: 'bg-blue-100 text-blue-800',
-        Knots: 'bg-emerald-100 text-emerald-800',
-        Lashing: 'bg-amber-100 text-amber-800'
-      };
-
-      const filtered = allResources.filter(r => {
-        const matchCat = skillFilter === 'All' || r.category === skillFilter;
-        const q = skillSearch.trim().toLowerCase();
-        const matchText = !q ||
-          (r.title || '').toLowerCase().includes(q) ||
-          (r.description || '').toLowerCase().includes(q);
-        return matchCat && matchText;
-      });
+    function renderCommandOverview(container) {
+      const pendingLPs = allLessonPlans.filter(lp => lp.status === 'Pending');
+      const openTasks = allTasks.filter(t => t.status !== 'Done');
+      const todayStr = new Date().toISOString().split('T')[0];
+      const upcomingTrainings = allTrainings.filter(t => (t.date || '') >= todayStr).slice(0, 4);
+      const recentReflections = allReflections.slice(0, 3);
 
       container.innerHTML = `
         <div class="space-y-6">
-          <!-- Header & Filters -->
-          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <h2 class="text-xl font-bold text-navy-900">Hard Skills Hub</h2>
-                <p class="text-xs text-slate-500 mt-0.5">One-stop resource library for Drills Knowledge, Knots, and Lashing.</p>
-              </div>
-              <input
-                type="text"
-                id="skill-search-input"
-                value="${escapeHtml(skillSearch)}"
-                placeholder="Search drills, knots, lashing..."
-                class="border border-slate-300 rounded-xl px-3.5 py-2 text-sm w-full md:w-64 focus:outline-none focus:border-navy-700"
-              />
+          <!-- KPI Row -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Pending Lesson Plans</p>
+              <p class="text-3xl font-extrabold text-amber-600 mt-1">${pendingLPs.length}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${allLessonPlans.length} total submitted</p>
             </div>
-
-            <div class="flex flex-wrap gap-2 mt-4">
-              ${categories.map(cat => `
-                <button data-cat="${cat}" class="cat-pill px-4 py-1.5 rounded-full text-xs font-semibold transition ${
-                  skillFilter === cat
-                    ? 'bg-navy-900 text-gold-400 shadow-sm'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }">${cat === 'Drills' ? 'Drills Knowledge' : cat}</button>
-              `).join('')}
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Open Unit Tasks</p>
+              <p class="text-3xl font-extrabold text-navy-900 mt-1">${openTasks.length}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${allTasks.length - openTasks.length} completed</p>
+            </div>
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Cadet Reflections</p>
+              <p class="text-3xl font-extrabold text-blue-700 mt-1">${allReflections.length}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${allReflections.filter(r => !r.comments || r.comments.length === 0).length} awaiting HO reply</p>
+            </div>
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Registered Personnel</p>
+              <p class="text-3xl font-extrabold text-emerald-700 mt-1">${allUsers.length || '—'}</p>
+              <p class="text-[11px] text-slate-400 mt-1">SPS NPCC Roster</p>
             </div>
           </div>
 
-          ${canCurate ? `
-          <!-- Add Resource Panel (HO / CI / CL) -->
-          <details class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-            <summary class="px-6 py-4 cursor-pointer font-bold text-sm text-navy-900 flex items-center justify-between hover:bg-slate-50">
-              <span>➕ Add New Hard Skill Material (Google Drive / YouTube)</span>
-              <span class="text-xs font-normal text-slate-400">HO / CI / CL</span>
-            </summary>
-            <form id="add-resource-form" class="px-6 pb-6 pt-2 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Material Title</label>
-                <input type="text" id="res-title" required placeholder="e.g. Square Lashing Step-by-Step Guide" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <!-- Upcoming Trainings -->
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="text-base font-bold text-navy-900">Upcoming Trainings</h2>
+                ${activeRoleView === 'HO' ? `<button data-jump="training" class="jump-btn text-xs text-navy-700 font-semibold hover:underline">Manage →</button>` : ''}
               </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Category</label>
-                <select id="res-category" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
-                  <option value="Drills">Drills Knowledge</option>
-                  <option value="Knots">Knots</option>
-                  <option value="Lashing">Lashing</option>
-                </select>
-              </div>
-              <div class="md:col-span-2">
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Google Drive Link (File or Folder) or YouTube URL</label>
-                <input type="url" id="res-url" required placeholder="https://drive.google.com/file/d/..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-                <p class="text-[11px] text-slate-400 mt-1">Tip: Set Google Drive sharing to "Anyone with the link → Viewer" so cadets can open it smoothly.</p>
-              </div>
-              <div class="md:col-span-2">
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Short Notes / Key Takeaways (Optional)</label>
-                <input type="text" id="res-desc" placeholder="e.g. Required for Sec 1 Campcraft test. Focus on frapping turns." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-              </div>
-              <div class="md:col-span-2">
-                <button type="submit" class="bg-navy-800 hover:bg-navy-700 text-white text-sm font-semibold px-6 py-2.5 rounded-lg transition">
-                  Publish to Hard Skills Hub
-                </button>
-              </div>
-            </form>
-          </details>
-          ` : ''}
-
-          <!-- Resource Cards Grid -->
-          ${filtered.length === 0 ? `
-            <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
-              <p class="text-sm font-semibold text-slate-600">No materials found in this category yet.</p>
-              <p class="text-xs text-slate-400 mt-1">${canCurate ? 'Click "Add New Hard Skill Material" above to paste your first Google Drive link.' : 'Check back soon once your Cadet Leaders upload materials.'}</p>
-            </div>
-          ` : `
-            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              ${filtered.map(r => `
-                <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-col justify-between hover:shadow-md transition">
-                  <div>
-                    <div class="flex items-center justify-between gap-2 mb-2">
-                      <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${catBadgeColors[r.category] || 'bg-slate-100 text-slate-700'}">
-                        ${r.category === 'Drills' ? 'Drills Knowledge' : escapeHtml(r.category)}
-                      </span>
-                      <span class="text-[11px] text-slate-400">${formatDate(r.createdAt)}</span>
+              ${upcomingTrainings.length === 0 ? `
+                <p class="text-xs text-slate-400 py-4 text-center">No upcoming trainings scheduled yet.</p>
+              ` : `
+                <div class="space-y-3">
+                  ${upcomingTrainings.map(t => `
+                    <div class="border border-slate-100 bg-slate-50 rounded-xl p-3.5 flex items-center justify-between gap-3">
+                      <div>
+                        <p class="text-xs font-bold text-navy-700">${escapeHtml(t.date)}</p>
+                        <p class="text-sm font-bold text-navy-900">${escapeHtml(t.title)}</p>
+                        <p class="text-xs text-slate-500">IC: ${escapeHtml(t.ic \vert{}\vert{} 'TBD')} •${escapeHtml(t.venue || 'School')}</p>
+                      </div>
                     </div>
-                    <h3 class="font-bold text-navy-900 text-base leading-snug">${escapeHtml(r.title)}</h3>
-                    ${r.description ? `<p class="text-xs text-slate-600 mt-1.5 leading-relaxed">${escapeHtml(r.description)}</p>` : ''}
-                  </div>
-
-                  <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2">
-                      <button data-preview-id="${r.id}" class="preview-res-btn bg-navy-800 hover:bg-navy-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition">
-                        View Inside Portal
-                      </button>
-                      <a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer" class="text-xs text-slate-500 hover:text-navy-800 font-medium px-2 py-1">
-                        Drive ↗
-                      </a>
-                    </div>
-                    ${canCurate ? `
-                      <button data-del-res="${r.id}" class="del-res-btn text-xs text-red-500 hover:text-red-700 font-medium">Delete</button>
-                    ` : ''}
-                  </div>
+                  `).join('')}
                 </div>
-              `).join('')}
+              `}
             </div>
-          `}
+
+            <!-- Pending Vetting & Recent Reflections -->
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="text-base font-bold text-navy-900">Recent Cadet Reflections</h2>
+                ${activeRoleView === 'HO' ? `<button data-jump="reflections" class="jump-btn text-xs text-navy-700 font-semibold hover:underline">View Board →</button>` : ''}
+              </div>
+              ${recentReflections.length === 0 ? `
+                <p class="text-xs text-slate-400 py-4 text-center">No cadet reflections posted yet.</p>
+              ` : `
+                <div class="space-y-3">
+                  ${recentReflections.map(r => `
+                    <div class="border border-slate-100 bg-slate-50 rounded-xl p-3.5">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-bold text-navy-900">${escapeHtml(r.authorName)}</span>
+                        <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${r.comments?.length ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}">
+                          ${r.comments?.length ? 'Replied' : 'Needs Reply'}
+                        </span>
+                      </div>
+                      <p class="text-xs text-slate-600 mt-1 line-clamp-2">${escapeHtml(r.body)}</p>
+                    </div>
+                  `).join('')}
+                </div>
+              `}
+            </div>
+          </div>
         </div>
       `;
 
-      // Bind Filter Pills
-      container.querySelectorAll('.cat-pill').forEach(btn => {
+      container.querySelectorAll('.jump-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-          skillFilter = btn.dataset.cat;
-          renderHardSkillsHub(container);
-        });
-      });
-
-      // Bind Search
-      const searchEl = document.getElementById('skill-search-input');
-      searchEl.addEventListener('input', (e) => {
-        skillSearch = e.target.value;
-        const cursorPos = e.target.selectionStart;
-        renderHardSkillsHub(container);
-        const newInput = document.getElementById('skill-search-input');
-        newInput.focus();
-        newInput.setSelectionRange(cursorPos, cursorPos);
-      });
-
-      // Bind Add Resource
-      const addForm = document.getElementById('add-resource-form');
-      if (addForm) {
-        addForm.addEventListener('submit', async (e) => {
-          e.preventDefault();
-          await addDoc(collection(db, 'resources'), {
-            title: document.getElementById('res-title').value.trim(),
-            category: document.getElementById('res-category').value,
-            url: document.getElementById('res-url').value.trim(),
-            description: document.getElementById('res-desc').value.trim(),
-            addedByEmail: currentUserProfile.email,
-            addedByName: `${currentUserProfile.rank} ${currentUserProfile.name}`,
-            createdAt: serverTimestamp()
-          });
-          addForm.reset();
-        });
-      }
-
-      // Bind Preview Buttons
-      container.querySelectorAll('.preview-res-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const item = allResources.find(r => r.id === btn.dataset.previewId);
-          if (item) openPreviewModal(item);
-        });
-      });
-
-      // Bind Delete Buttons
-      container.querySelectorAll('.del-res-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          if (confirm('Delete this material from the Hard Skills Hub?')) {
-            await deleteDoc(doc(db, 'resources', btn.dataset.delRes));
-          }
+          activeTab = btn.dataset.jump;
+          renderNavAndContent();
         });
       });
     }
 
     // ==========================================
-    // PHASE 2B: CADET REFLECTION BOARD
+    // PHASE 3B: HO TASK MANAGER (HO / CI / CL)
     // ==========================================
-    function renderReflectionBoard(container) {
-      const canReply = activeRoleView === 'HO';
-      const canPost = activeRoleView === 'Cadet' || activeRoleView === 'CL' || activeRoleView === 'HO';
+    function renderTaskManager(container) {
+      const isHO = activeRoleView === 'HO';
+      const assignableUsers = allUsers.filter(u => ['CI', 'CL'].includes(u.role));
+
+      // Filter tasks visible to current view
+      const visibleTasks = allTasks.filter(t => {
+        let matchesAudience = true;
+        if (!isHO) {
+          matchesAudience =
+            t.assignedTo === currentUserProfile.email ||
+            t.assignedTo === `ALL_${activeRoleView}` ||
+            t.assignedTo === 'ALL_LEADERS';
+        }
+        const matchesStatus = taskFilter === 'All' || t.status === taskFilter;
+        return matchesAudience && matchesStatus;
+      });
+
+      const statusStyles = {
+        'To Do': 'bg-slate-100 text-slate-700',
+        'In Progress': 'bg-blue-100 text-blue-800',
+        'Done': 'bg-emerald-100 text-emerald-800'
+      };
+      const priorityStyles = {
+        'High': 'bg-red-100 text-red-700',
+        'Normal': 'bg-amber-100 text-amber-800',
+        'Low': 'bg-slate-100 text-slate-600'
+      };
 
       container.innerHTML = `
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <!-- Post Reflection Form -->
+        <div class="grid grid-cols-1 ${isHO ? 'lg:grid-cols-3' : ''} gap-6">
+          ${isHO ? `
+          <!-- Assign Task Form (HO Only) -->
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
-            <h2 class="text-lg font-bold text-navy-900">Share a Reflection</h2>
-            <p class="text-xs text-slate-500 mt-0.5 mb-4">Write what you learned from today's training, challenges faced, or goals for next parade.</p>
-            ${canPost ? `
-              <form id="reflection-form" class="space-y-3">
+            <h2 class="text-lg font-bold text-navy-900">Assign New Task</h2>
+            <p class="text-xs text-slate-500 mt-0.5 mb-4">Delegate tasks to your CIs and Cadet Leaders.</p>
+            <form id="task-form" class="space-y-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Task Title</label>
+                <input type="text" id="t-title" required placeholder="e.g. Finalize Sec 1 Campcraft Slides" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Assign To</label>
+                <select id="t-assignee" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                  <option value="ALL_CI">All Cadet Inspectors (CIs)</option>
+                  <option value="ALL_CL">All Cadet Leaders (CLs)</option>
+                  <option value="ALL_LEADERS">All CIs & CLs</option>
+                  ${assignableUsers.map(u => `
+                    <option value="${escapeHtml(u.email)}">${escapeHtml(u.rank)} ${escapeHtml(u.name)} (${escapeHtml(u.role)})</option>
+                  `).join('')}
+                </select>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
                 <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Training Session / Topic</label>
-                  <input type="text" id="ref-topic" required placeholder="e.g. Friday Parade — Foot Drills & Knots" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Due Date</label>
+                  <input type="date" id="t-due" required class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Your Reflection</label>
-                  <textarea id="ref-body" required rows="4" placeholder="What went well? What do you want to improve next week?" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700"></textarea>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Priority</label>
+                  <select id="t-priority" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                    <option value="Normal">Normal</option>
+                    <option value="High">High</option>
+                    <option value="Low">Low</option>
+                  </select>
                 </div>
-                <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
-                  Post Reflection
-                </button>
-              </form>
-            ` : `<p class="text-xs text-slate-400">Viewing in read-only mode.</p>`}
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Details / Instructions</label>
+                <textarea id="t-desc" rows="3" placeholder="Key deliverables or notes..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700"></textarea>
+              </div>
+              <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
+                Assign Task
+              </button>
+            </form>
           </div>
+          ` : ''}
 
-          <!-- Reflections Feed -->
-          <div class="lg:col-span-2 space-y-4">
-            <div class="flex items-center justify-between">
-              <h2 class="text-lg font-bold text-navy-900">Unit Reflection Wall (${allReflections.length})</h2>
-              <span class="text-xs text-slate-500">Live updates</span>
+          <!-- Task List -->
+          <div class="${isHO ? 'lg:col-span-2' : ''} space-y-4">
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-lg font-bold text-navy-900">${isHO ? 'Unit Task Board' : 'My Assigned Tasks'} (${visibleTasks.length})</h2>
+                <p class="text-xs text-slate-500">${isHO ? 'Track progress across all CIs and CLs.' : 'Update task status as you make progress.'}</p>
+              </div>
+              <div class="flex gap-1.5 flex-wrap">
+                ${['All', 'To Do', 'In Progress', 'Done'].map(st => `
+                  <button data-tfilter="${st}" class="tfilter-btn px-3 py-1 rounded-full text-xs font-semibold transition ${
+                    taskFilter === st ? 'bg-navy-900 text-gold-400' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }">${st}</button>
+                `).join('')}
+              </div>
             </div>
 
-            ${allReflections.length === 0 ? `
+            ${visibleTasks.length === 0 ? `
               <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
-                <p class="text-sm font-semibold text-slate-600">No reflections posted yet.</p>
-                <p class="text-xs text-slate-400 mt-1">Post the first reflection on the left to test the board!</p>
+                <p class="text-sm font-semibold text-slate-600">No tasks in this view.</p>
               </div>
-            ` : allReflections.map(post => `
-              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-3">
-                <div class="flex items-start justify-between gap-2">
-                  <div>
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span class="font-bold text-sm text-navy-900">${escapeHtml(post.authorName)}</span>
-                      <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">${escapeHtml(post.authorRole)}</span>
-                      <span class="text-[11px] text-slate-400">${formatDate(post.createdAt)}</span>
-                    </div>
-                    <h3 class="text-xs font-bold text-navy-700 uppercase tracking-wide mt-1">${escapeHtml(post.topic)}</h3>
+            ` : visibleTasks.map(t => `
+              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div class="space-y-1.5">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${priorityStyles[t.priority] || priorityStyles.Normal}">${escapeHtml(t.priority || 'Normal')}</span>
+                    <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-navy-900/5 text-navy-800">To: ${escapeHtml(t.assignedToLabel || t.assignedTo)}</span>
+                    ${t.dueDate ? `<span class="text-[11px] text-slate-500">Due: <strong>${escapeHtml(t.dueDate)}</strong></span>` : ''}
                   </div>
-                  ${canReply ? `
-                    <button data-del-ref="${post.id}" class="del-ref-btn text-xs text-red-500 hover:underline shrink-0">Delete</button>
-                  ` : ''}
+                  <h3 class="font-bold text-navy-900 text-base ${t.status === 'Done' ? 'line-through text-slate-400' : ''}">${escapeHtml(t.title)}</h3>
+                  ${t.description ? `<p class="text-xs text-slate-600 whitespace-pre-line">${escapeHtml(t.description)}</p>` : ''}
                 </div>
 
-                <p class="text-sm text-slate-700 whitespace-pre-line leading-relaxed">${escapeHtml(post.body)}</p>
-
-                <!-- HO Comments Section -->
-                ${(post.comments && post.comments.length > 0) ? `
-                  <div class="bg-amber-50/70 border border-amber-200/80 rounded-xl p-3.5 space-y-2.5">
-                    ${post.comments.map(c => `
-                      <div>
-                        <div class="flex items-center gap-2">
-                          <span class="text-[11px] font-bold bg-navy-900 text-gold-400 px-2 py-0.5 rounded">HO Reply</span>
-                          <span class="text-xs font-semibold text-navy-900">${escapeHtml(c.authorName)}</span>
-                          <span class="text-[11px] text-slate-400">${escapeHtml(c.dateLabel || '')}</span>
-                        </div>
-                        <p class="text-xs text-slate-700 mt-1 leading-relaxed">${escapeHtml(c.text)}</p>
-                      </div>
-                    `).join('')}
-                  </div>
-                ` : ''}
-
-                <!-- HO Reply Form -->
-                ${canReply ? `
-                  <form data-reply-id="${post.id}" class="ho-reply-form flex gap-2 pt-1">
-                    <input type="text" required placeholder="Write an encouraging HO comment..." class="flex-1 border border-slate-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-navy-700" />
-                    <button type="submit" class="bg-navy-800 hover:bg-navy-700 text-white text-xs font-semibold px-4 py-1.5 rounded-lg transition shrink-0">
-                      Comment
-                    </button>
-                  </form>
-                ` : ''}
+                <div class="flex items-center gap-2 shrink-0">
+                  <select data-task-id="${t.id}" class="task-status-select text-xs font-semibold rounded-lg px-2.5 py-1.5 border border-slate-300 cursor-pointer ${statusStyles[t.status] || statusStyles['To Do']}">
+                    <option value="To Do" ${t.status === 'To Do' ? 'selected' : ''}>To Do</option>
+                    <option value="In Progress" ${t.status === 'In Progress' ? 'selected' : ''}>In Progress</option>
+                    <option value="Done" ${t.status === 'Done' ? 'selected' : ''}>Done</option>
+                  </select>
+                  ${isHO ? `<button data-del-task="${t.id}" class="del-task-btn text-xs text-red-500 hover:underline px-2">Delete</button>` : ''}
+                </div>
               </div>
             `).join('')}
           </div>
         </div>
       `;
 
-      // Bind Post Reflection
-      const refForm = document.getElementById('reflection-form');
-      if (refForm) {
-        refForm.addEventListener('submit', async (e) => {
+      // Bind Filters
+      container.querySelectorAll('.tfilter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          taskFilter = btn.dataset.tfilter;
+          renderTaskManager(container);
+        });
+      });
+
+      // Bind Create Task
+      const taskForm = document.getElementById('task-form');
+      if (taskForm) {
+        taskForm.addEventListener('submit', async (e) => {
           e.preventDefault();
-          await addDoc(collection(db, 'reflections'), {
-            topic: document.getElementById('ref-topic').value.trim(),
-            body: document.getElementById('ref-body').value.trim(),
-            authorEmail: currentUserProfile.email,
-            authorName: `${currentUserProfile.rank} ${currentUserProfile.name}`,
-            authorRole: activeRoleView,
-            comments: [],
+          const selectEl = document.getElementById('t-assignee');
+          await addDoc(collection(db, 'tasks'), {
+            title: document.getElementById('t-title').value.trim(),
+            assignedTo: selectEl.value,
+            assignedToLabel: selectEl.options[selectEl.selectedIndex].text,
+            dueDate: document.getElementById('t-due').value,
+            priority: document.getElementById('t-priority').value,
+            description: document.getElementById('t-desc').value.trim(),
+            status: 'To Do',
+            createdBy: `${currentUserProfile.rank}${currentUserProfile.name}`,
             createdAt: serverTimestamp()
           });
-          refForm.reset();
+          taskForm.reset();
         });
       }
 
-      // Bind HO Replies
-      container.querySelectorAll('.ho-reply-form').forEach(form => {
-        form.addEventListener('submit', async (e) => {
-          e.preventDefault();
-          const input = form.querySelector('input');
-          const text = input.value.trim();
-          if (!text) return;
-          const postId = form.dataset.replyId;
-          const today = new Date().toLocaleDateString('en-SG', { day: 'numeric', month: 'short' });
-          await updateDoc(doc(db, 'reflections', postId), {
-            comments: arrayUnion({
-              authorName: `${currentUserProfile.rank} ${currentUserProfile.name}`,
-              text,
-              dateLabel: today
-            })
+      // Bind Status Update
+      container.querySelectorAll('.task-status-select').forEach(sel => {
+        sel.addEventListener('change', async (e) => {
+          await updateDoc(doc(db, 'tasks', sel.dataset.taskId), {
+            status: e.target.value,
+            updatedAt: serverTimestamp()
           });
-          input.value = '';
         });
       });
 
-      // Bind Delete Reflection
-      container.querySelectorAll('.del-ref-btn').forEach(btn => {
+      // Bind Delete Task
+      container.querySelectorAll('.del-task-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
-          if (confirm('Delete this reflection post?')) {
-            await deleteDoc(doc(db, 'reflections', btn.dataset.delRef));
+          if (confirm('Delete this task?')) {
+            await deleteDoc(doc(db, 'tasks', btn.dataset.delTask));
           }
         });
       });
     }
 
     // ==========================================
-    // ADMIN PANEL
+    // PHASE 3C: LESSON PLAN SUBMISSION (CL)
     // ==========================================
-    function renderAdminPanel(container) {
-      const roleOrder = { TO: 1, HO: 2, CI: 3, CL: 4, Cadet: 5 };
-      const sorted = [...allUsers].sort((a, b) => (roleOrder[a.role] || 9) - (roleOrder[b.role] || 9));
+    function renderSubmitLessonPlans(container) {
+      const statusBadge = {
+        'Pending': 'bg-amber-100 text-amber-800',
+        'Revisions Needed': 'bg-red-100 text-red-700',
+        'Approved': 'bg-emerald-100 text-emerald-800'
+      };
 
       container.innerHTML = `
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <!-- Submit Form -->
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
-            <h2 class="text-lg font-bold text-navy-900 mb-1">Add / Update Member</h2>
-            <p class="text-xs text-slate-500 mb-4">Add their Gmail or MOE student email to grant portal access.</p>
-            <form id="add-user-form" class="space-y-3">
+            <h2 class="text-lg font-bold text-navy-900">Submit Lesson Plan</h2>
+            <p class="text-xs text-slate-500 mt-0.5 mb-4">Submit your Google Drive lesson plan for CI vetting.</p>
+            <form id="lp-submit-form" class="space-y-3">
               <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Google Email</label>
-                <input type="email" id="f-email" required placeholder="cadet@gmail.com" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
-                <input type="text" id="f-name" required placeholder="e.g. Ryan Tan" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Lesson / Training Title</label>
+                <input type="text" id="lp-title" required placeholder="e.g. Sec 1 Foot Drills Lesson 3" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
               </div>
               <div class="grid grid-cols-2 gap-3">
                 <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Rank</label>
-                  <input type="text" id="f-rank" required placeholder="e.g. CI / SGT / CPL" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Training Date</label>
+                  <input type="date" id="lp-date" required class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1">Role</label>
-                  <select id="f-role" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
-                    <option value="Cadet">Cadet (Sec 1-2)</option>
-                    <option value="CL">Cadet Leader (Sec 3-4)</option>
-                    <option value="CI">Cadet Inspector (CI)</option>
-                    <option value="HO">Honorary Officer (HO)</option>
-                    <option value="TO">Teacher Officer (TO)</option>
-                  </select>
-                </div>
-              </div>
-              <label class="flex items-center gap-2 pt-1 cursor-pointer">
-                <input type="checkbox" id="f-admin" class="rounded border-slate-300 text-navy-800" />
-                <span class="text-xs font-medium text-slate-700">Grant Admin Rights (can manage roster & roles)</span>
-              </label>
-              <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
-                Save Member
-              </button>
-            </form>
-          </div>
-
-          <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-            <div class="flex items-center justify-between mb-4">
-              <div>
-                <h2 class="text-lg font-bold text-navy-900">Unit Roster (${sorted.length})</h2>
-                <p class="text-xs text-slate-500">Only listed emails can access the portal.</p>
-              </div>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full text-left text-sm">
-                <thead>
-                  <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
-                    <th class="py-2 pr-3">Member</th>
-                    <th class="py-2 px-3">Role</th>
-                    <th class="py-2 px-3">Admin</th>
-                    <th class="py-2 pl-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                  ${sorted.map(u => `
-                    <tr class="hover:bg-slate-50">
-                      <td class="py-3 pr-3">
-                        <div class="font-semibold text-navy-900">${escapeHtml(u.rank)} ${escapeHtml(u.name)}</div>
-                        <div class="text-xs text-slate-500">${escapeHtml(u.email)}</div>
-                      </td>
-                      <td class="py-3 px-3">
-                        <span class="inline-block text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-navy-800">${escapeHtml(u.role)}</span>
-                      </td>
-                      <td class="py-3 px-3">
-                        ${u.isAdmin ? '<span class="text-xs font-bold text-amber-600">Yes</span>' : '<span class="text-xs text-slate-400">No</span>'}
-                      </td>
-                      <td class="py-3 pl-3 text-right whitespace-nowrap">
-                        ${u.email === currentUserProfile.email
-                          ? '<span class="text-xs text-slate-400 italic">You</span>'
-                          : `<button data-remove="${escapeHtml(u.email)}" class="remove-btn text-xs text-red-600 hover:underline font-medium">Remove</button>`
-                        }
-                      </td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      `;
-
-      document.getElementById('add-user-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const email = document.getElementById('f-email').value.trim().toLowerCase();
-        await setDoc(doc(db, 'users', email), {
-          name: document.getElementById('f-name').value.trim(),
-          rank: document.getElementById('f-rank').value.trim(),
-          role: document.getElementById('f-role').value,
-          isAdmin: document.getElementById('f-admin').checked,
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-        e.target.reset();
-      });
-
-      container.querySelectorAll('.remove-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          const target = btn.dataset.remove;
-          if (confirm(`Remove ${target} from the portal?`)) {
-            await deleteDoc(doc(db, 'users', target));
-          }
-        });
-      });
-    }
-  </script>
-</body>
-</html>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Target Squad</label>
+                  <select id="lp-squad" class="w-full border border-slate-30
