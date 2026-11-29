@@ -156,11 +156,18 @@
     let allLessonPlans = [];
     let allTasks = [];
     let allTrainings = [];
+    let allAttendance = [];
+    let allBudgetItems = [];
+    let budgetSettings = { annualAllocation: 5000, academicYear: String(new Date().getFullYear()) };
 
+    // UI Filters & Selections
     let skillFilter = 'All';
     let skillSearch = '';
     let lpFilter = 'All';
     let taskFilter = 'All';
+    let selectedAttendanceId = null;
+    let attendanceRoleFilter = 'All';
+    let budgetCatFilter = 'All';
 
     let unsubscribes = [];
 
@@ -171,13 +178,15 @@
         { id: 'tasks', label: 'Task Manager' },
         { id: 'vetting', label: 'Lesson Plan Vetting' },
         { id: 'training', label: 'Training Planner' },
+        { id: 'attendance', label: 'Attendance' },
+        { id: 'budget', label: 'Budget' },
         { id: 'reflections', label: 'Reflection Board' },
         { id: 'hardskills', label: 'Hard Skills Hub' }
       ],
       TO: [
-        { id: 'overview', label: 'Unit Overview' },
         { id: 'attendance', label: 'Attendance' },
-        { id: 'budget', label: 'Budget Tracker' }
+        { id: 'budget', label: 'Budget Tracker' },
+        { id: 'overview', label: 'Unit Overview' }
       ],
       CI: [
         { id: 'vetting', label: 'Lesson Plan Vetting' },
@@ -214,11 +223,30 @@
       return d.toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric' });
     }
 
+    function formatSGD(num) {
+      return 'S$' + Number(num || 0).toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
     function getMillis(ts) {
       if (!ts) return 0;
       if (ts.toMillis) return ts.toMillis();
       const d = new Date(ts);
       return isNaN(d.getTime()) ? 0 : d.getTime();
+    }
+
+    function downloadCSV(filename, rows) {
+      const csvContent = rows
+        .map(row => row.map(cell => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
     }
 
     function getEmbedUrl(rawUrl) {
@@ -303,7 +331,7 @@
       renderNavAndContent();
     });
 
-    // Auth Listener
+    // Auth Listener (with error fallback so it never hangs)
     onAuthStateChanged(auth, async (user) => {
       clearListeners();
       if (!user) {
@@ -313,56 +341,66 @@
       }
 
       showScreen('loading');
-      const email = user.email.trim().toLowerCase();
-      const userRef = doc(db, 'users', email);
-      const userSnap = await getDoc(userRef);
+      try {
+        const email = user.email.trim().toLowerCase();
+        const userRef = doc(db, 'users', email);
+        const userSnap = await getDoc(userRef);
 
-      if (userSnap.exists()) {
-        currentUserProfile = { email, ...userSnap.data() };
-      } else {
-        const existingUsers = await getDocs(collection(db, 'users'));
-        if (existingUsers.empty) {
-          const initialAdmin = {
-            name: user.displayName || 'Honorary Officer',
-            rank: 'HO',
-            role: 'HO',
-            isAdmin: true,
-            createdAt: serverTimestamp()
-          };
-          await setDoc(userRef, initialAdmin);
-          currentUserProfile = { email, ...initialAdmin };
+        if (userSnap.exists()) {
+          currentUserProfile = { email, ...userSnap.data() };
         } else {
-          document.getElementById('pending-email').textContent = email;
-          showScreen('pending');
-          return;
+          const existingUsers = await getDocs(collection(db, 'users'));
+          if (existingUsers.empty) {
+            const initialAdmin = {
+              name: user.displayName || 'Honorary Officer',
+              rank: 'HO',
+              role: 'HO',
+              isAdmin: true,
+              createdAt: serverTimestamp()
+            };
+            await setDoc(userRef, initialAdmin);
+            currentUserProfile = { email, ...initialAdmin };
+          } else {
+            document.getElementById('pending-email').textContent = email;
+            showScreen('pending');
+            return;
+          }
         }
+
+        activeRoleView = currentUserProfile.role;
+        document.getElementById('user-subtitle').textContent =
+          `${currentUserProfile.rank} ${currentUserProfile.name} • ${currentUserProfile.role}${currentUserProfile.isAdmin ? ' (Admin)' : ''}`;
+
+        const previewWrap = document.getElementById('preview-role-wrap');
+        if (currentUserProfile.isAdmin) {
+          previewWrap.classList.remove('hidden');
+          document.getElementById('preview-role-select').value = activeRoleView;
+        } else {
+          previewWrap.classList.add('hidden');
+        }
+
+        startRealtimeListeners();
+        activeTab = getVisibleTabs()[0].id;
+        renderNavAndContent();
+        showScreen('app');
+      } catch (err) {
+        console.error('Portal initialization error:', err);
+        const errEl = document.getElementById('login-error');
+        errEl.textContent = `Could not load portal: ${err.message}`;
+        errEl.classList.remove('hidden');
+        showScreen('login');
       }
-
-      activeRoleView = currentUserProfile.role;
-      document.getElementById('user-subtitle').textContent =
-        `${currentUserProfile.rank} ${currentUserProfile.name} • ${currentUserProfile.role}${currentUserProfile.isAdmin ? ' (Admin)' : ''}`;
-
-      const previewWrap = document.getElementById('preview-role-wrap');
-      if (currentUserProfile.isAdmin) {
-        previewWrap.classList.remove('hidden');
-        document.getElementById('preview-role-select').value = activeRoleView;
-      } else {
-        previewWrap.classList.add('hidden');
-      }
-
-      startRealtimeListeners();
-      activeTab = getVisibleTabs()[0].id;
-      renderNavAndContent();
-      showScreen('app');
     });
 
     function startRealtimeListeners() {
+      const onErr = (name) => (err) => console.warn(`Listener error (${name}):`, err.message);
+
       // 1. Hard Skills Resources
       unsubscribes.push(
         onSnapshot(query(collection(db, 'resources'), orderBy('createdAt', 'desc')), (snap) => {
           allResources = snap.docs.map(d => ({ id: d.id, ...d.data() }));
           if (activeTab === 'hardskills') renderContent();
-        })
+        }, onErr('resources'))
       );
 
       // 2. Reflections
@@ -370,7 +408,7 @@
         onSnapshot(query(collection(db, 'reflections'), orderBy('createdAt', 'desc')), (snap) => {
           allReflections = snap.docs.map(d => ({ id: d.id, ...d.data() }));
           if (['reflections', 'overview'].includes(activeTab)) renderContent();
-        })
+        }, onErr('reflections'))
       );
 
       // 3. Lesson Plans
@@ -380,7 +418,7 @@
             .map(d => ({ id: d.id, ...d.data() }))
             .sort((a, b) => getMillis(b.updatedAt || b.createdAt) - getMillis(a.updatedAt || a.createdAt));
           if (['lessonplans', 'vetting', 'overview'].includes(activeTab)) renderContent();
-        })
+        }, onErr('lessonPlans'))
       );
 
       // 4. Tasks
@@ -390,7 +428,7 @@
             .map(d => ({ id: d.id, ...d.data() }))
             .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
           if (['tasks', 'overview'].includes(activeTab)) renderContent();
-        })
+        }, onErr('tasks'))
       );
 
       // 5. Trainings
@@ -400,16 +438,51 @@
             .map(d => ({ id: d.id, ...d.data() }))
             .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
           if (['training', 'overview'].includes(activeTab)) renderContent();
-        })
+        }, onErr('trainings'))
       );
 
-      // 6. Unit Roster (for Admin, HO, CI, TO)
+      // 6. Attendance Sessions
+      unsubscribes.push(
+        onSnapshot(collection(db, 'attendance'), (snap) => {
+          allAttendance = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+          if (selectedAttendanceId && !allAttendance.some(a => a.id === selectedAttendanceId)) {
+            selectedAttendanceId = allAttendance[0]?.id || null;
+          }
+          if (!selectedAttendanceId && allAttendance.length > 0) {
+            selectedAttendanceId = allAttendance[0].id;
+          }
+          if (['attendance', 'overview'].includes(activeTab)) renderContent();
+        }, onErr('attendance'))
+      );
+
+      // 7. Budget Items & Allocation Settings
+      unsubscribes.push(
+        onSnapshot(collection(db, 'budgetItems'), (snap) => {
+          allBudgetItems = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+          if (['budget', 'overview'].includes(activeTab)) renderContent();
+        }, onErr('budgetItems'))
+      );
+
+      unsubscribes.push(
+        onSnapshot(doc(db, 'settings', 'unitBudget'), (snap) => {
+          if (snap.exists()) {
+            budgetSettings = { ...budgetSettings, ...snap.data() };
+            if (['budget', 'overview'].includes(activeTab)) renderContent();
+          }
+        }, onErr('unitBudget'))
+      );
+
+      // 8. Unit Roster (for Admin, HO, CI, TO)
       if (currentUserProfile?.isAdmin || ['HO', 'CI', 'TO'].includes(currentUserProfile?.role)) {
         unsubscribes.push(
           onSnapshot(collection(db, 'users'), (snap) => {
             allUsers = snap.docs.map(d => ({ email: d.id, ...d.data() }));
-            if (['admin', 'tasks', 'overview'].includes(activeTab)) renderContent();
-          })
+            if (['admin', 'tasks', 'overview', 'attendance'].includes(activeTab)) renderContent();
+          }, onErr('users'))
         );
       }
     }
@@ -445,37 +518,510 @@
 
     function renderContent() {
       const main = document.getElementById('main-content');
-
       switch (activeTab) {
         case 'overview': return renderCommandOverview(main);
         case 'tasks': return renderTaskManager(main);
         case 'vetting': return renderLessonPlanVetting(main);
         case 'lessonplans': return renderSubmitLessonPlans(main);
         case 'training': return renderTrainingPlanner(main);
+        case 'attendance': return renderAttendanceTracker(main);
+        case 'budget': return renderBudgetTracker(main);
         case 'hardskills': return renderHardSkillsHub(main);
         case 'reflections': return renderReflectionBoard(main);
         case 'admin':
           if (currentUserProfile?.isAdmin) return renderAdminPanel(main);
           break;
       }
-
-      const placeholders = {
-        attendance: { title: 'Attendance Tracker', phase: 'Phase 4', desc: 'TOs log parade attendance, view percentages, and export reports.' },
-        budget: { title: 'Unit Budget Tracker', phase: 'Phase 4', desc: 'TOs track annual allocations, claims, remaining balance, and CSV exports.' }
-      };
-
-      const info = placeholders[activeTab] || { title: activeTab, phase: 'Upcoming', desc: 'Module under construction.' };
-      main.innerHTML = `
-        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-8 text-center max-w-2xl mx-auto mt-6">
-          <span class="inline-block text-xs font-bold uppercase tracking-wider bg-navy-900 text-gold-400 px-3 py-1 rounded-full mb-3">${info.phase}</span>
-          <h2 class="text-2xl font-bold text-navy-900">${info.title}</h2>
-          <p class="text-sm text-slate-600 mt-2">${info.desc}</p>
-        </div>
-      `;
     }
 
     // ==========================================
-    // PHASE 3A: COMMAND OVERVIEW (HO / TO)
+    // PHASE 4A: ATTENDANCE TRACKER (TO / HO)
+    // ==========================================
+    function renderAttendanceTracker(container) {
+      const currentSession = allAttendance.find(a => a.id === selectedAttendanceId) || allAttendance[0] || null;
+      if (currentSession) selectedAttendanceId = currentSession.id;
+
+      // Filter roster for roll call (exclude TOs by default unless viewing All, sort by role then name)
+      const roleOrder = { CI: 1, CL: 2, Cadet: 3, HO: 4, TO: 5 };
+      const rosterMembers = allUsers
+        .filter(u => attendanceRoleFilter === 'All' ? ['CI', 'CL', 'Cadet'].includes(u.role) : u.role === attendanceRoleFilter)
+        .sort((a, b) => (roleOrder[a.role] || 9) - (roleOrder[b.role] || 9) || (a.name || '').localeCompare(b.name || ''));
+
+      // Helper to compute overall attendance % across all sessions for a given email
+      function getOverallPct(email) {
+        let marked = 0;
+        let present = 0;
+        allAttendance.forEach(sess => {
+          const st = sess.records?.[email];
+          if (st) {
+            marked++;
+            if (st === 'Present') present++;
+          }
+        });
+        return marked === 0 ? '—' : `${Math.round((present / marked) * 100)}% (${present}/${marked})`;
+      }
+
+      // Current session summary
+      let sessionPresent = 0;
+      let sessionVR = 0;
+      let sessionAbsent = 0;
+      if (currentSession) {
+        rosterMembers.forEach(u => {
+          const st = currentSession.records?.[u.email];
+          if (st === 'Present') sessionPresent++;
+          else if (st === 'VR/MC') sessionVR++;
+          else if (st === 'Absent') sessionAbsent++;
+        });
+      }
+      const sessionPct = rosterMembers.length > 0 && currentSession
+        ? Math.round((sessionPresent / rosterMembers.length) * 100)
+        : 0;
+
+      container.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <!-- Left Column: Create Session & Session List -->
+          <div class="space-y-4">
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <h2 class="text-base font-bold text-navy-900">New Parade Roll Call</h2>
+              <p class="text-xs text-slate-500 mt-0.5 mb-3">Create a session to mark unit attendance.</p>
+              <form id="att-session-form" class="space-y-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Parade Date</label>
+                  <input type="date" id="att-date" required value="${new Date().toISOString().split('T')[0]}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Session Name</label>
+                  <input type="text" id="att-title" required placeholder="e.g. Friday Parade #4" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2 rounded-lg transition">
+                  + Create Session
+                </button>
+              </form>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="text-sm font-bold text-navy-900">Past Sessions (${allAttendance.length})</h3>
+                ${allAttendance.length > 0 ? `<button id="export-att-btn" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-3 py-1 rounded-lg transition">Export CSV</button>` : ''}
+              </div>
+              ${allAttendance.length === 0 ? `
+                <p class="text-xs text-slate-400 text-center py-4">No sessions logged yet.</p>
+              ` : `
+                <div class="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  ${allAttendance.map(s => `
+                    <div data-select-sess="${s.id}" class="sess-item cursor-pointer rounded-xl p-3 border transition flex items-center justify-between gap-2 ${
+                      s.id === currentSession?.id ? 'bg-navy-900 text-white border-navy-900' : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-navy-900'
+                    }">
+                      <div class="truncate">
+                        <div class="text-xs font-bold truncate">${escapeHtml(s.title)}</div>
+                        <div class="text-[11px] ${s.id === currentSession?.id ? 'text-gold-400' : 'text-slate-500'}">${escapeHtml(s.date)}</div>
+                      </div>
+                      <button data-del-sess="${s.id}" class="del-sess-btn text-[11px] ${s.id === currentSession?.id ? 'text-red-300 hover:text-red-200' : 'text-red-500 hover:underline'} shrink-0">Delete</button>
+                    </div>
+                  `).join('')}
+                </div>
+              `}
+            </div>
+          </div>
+
+          <!-- Right Column: Active Roll Call Table -->
+          <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+            ${!currentSession ? `
+              <div class="text-center py-12">
+                <p class="text-sm font-semibold text-slate-600">Select or create a parade session on the left to start taking attendance.</p>
+              </div>
+            ` : `
+              <div class="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-200">
+                <div>
+                  <span class="text-xs font-bold text-navy-700 uppercase">${escapeHtml(currentSession.date)}</span>
+                  <h2 class="text-xl font-bold text-navy-900">${escapeHtml(currentSession.title)}</h2>
+                  <p class="text-xs text-slate-500 mt-1">
+                    Present: <strong class="text-emerald-700">${sessionPresent}</strong> •
+                    VR/MC: <strong class="text-amber-600">${sessionVR}</strong> •
+                    Absent: <strong class="text-red-600">${sessionAbsent}</strong> •
+                    Turnout: <strong class="text-navy-900">${sessionPct}%</strong>
+                  </p>
+                </div>
+
+                <div class="flex items-center gap-2 flex-wrap">
+                  <select id="att-role-filter" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                    <option value="All" ${attendanceRoleFilter === 'All' ? 'selected' : ''}>All Cadets, CLs & CIs</option>
+                    <option value="Cadet" ${attendanceRoleFilter === 'Cadet' ? 'selected' : ''}>Cadets Only (Sec 1-2)</option>
+                    <option value="CL" ${attendanceRoleFilter === 'CL' ? 'selected' : ''}>Cadet Leaders Only</option>
+                    <option value="CI" ${attendanceRoleFilter === 'CI' ? 'selected' : ''}>Cadet Inspectors Only</option>
+                  </select>
+                  <button id="mark-all-present-btn" class="text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold px-3 py-1.5 rounded-lg transition">
+                    Mark All Present
+                  </button>
+                </div>
+              </div>
+
+              ${rosterMembers.length === 0 ? `
+                <div class="text-center py-10">
+                  <p class="text-sm font-semibold text-slate-600">No cadets, CLs, or CIs in the roster yet.</p>
+                  <p class="text-xs text-slate-400 mt-1">Add unit members in the <strong>⚙️ Admin Panel</strong> to mark their attendance here.</p>
+                </div>
+              ` : `
+                <div class="overflow-x-auto mt-4">
+                  <table class="w-full text-left text-sm">
+                    <thead>
+                      <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
+                        <th class="py-2 pr-3">Member</th>
+                        <th class="py-2 px-3">Role</th>
+                        <th class="py-2 px-3">Overall</th>
+                        <th class="py-2 pl-3 text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${rosterMembers.map(u => {
+                        const st = currentSession.records?.[u.email] || '';
+                        return `
+                          <tr class="hover:bg-slate-50">
+                            <td class="py-3 pr-3 font-semibold text-navy-900">${escapeHtml(u.rank)} ${escapeHtml(u.name)}</td>
+                            <td class="py-3 px-3"><span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${escapeHtml(u.role)}</span></td>
+                            <td class="py-3 px-3 text-xs text-slate-500">${getOverallPct(u.email)}</td>
+                            <td class="py-3 pl-3 text-right whitespace-nowrap">
+                              <div class="inline-flex rounded-lg border border-slate-200 overflow-hidden">
+                                ${['Present', 'VR/MC', 'Absent'].map(opt => {
+                                  const activeStyle = opt === 'Present'
+                                    ? 'bg-emerald-600 text-white'
+                                    : opt === 'VR/MC'
+                                      ? 'bg-amber-500 text-white'
+                                      : 'bg-red-600 text-white';
+                                  return `
+                                    <button data-att-email="${escapeHtml(u.email)}" data-att-val="${opt}" class="att-mark-btn px-2.5 py-1 text-[11px] font-semibold transition ${
+                                      st === opt ? activeStyle : 'bg-white text-slate-600 hover:bg-slate-100'
+                                    }">${opt}</button>
+                                  `;
+                                }).join('')}
+                              </div>
+                            </td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `}
+            `}
+          </div>
+        </div>
+      `;
+
+      // Bind Create Session
+      document.getElementById('att-session-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const docRef = await addDoc(collection(db, 'attendance'), {
+          date: document.getElementById('att-date').value,
+          title: document.getElementById('att-title').value.trim(),
+          records: {},
+          createdBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+          createdAt: serverTimestamp()
+        });
+        selectedAttendanceId = docRef.id;
+        e.target.reset();
+      });
+
+      // Bind Select Session
+      container.querySelectorAll('.sess-item').forEach(el => {
+        el.addEventListener('click', (e) => {
+          if (e.target.classList.contains('del-sess-btn')) return;
+          selectedAttendanceId = el.dataset.selectSess;
+          renderAttendanceTracker(container);
+        });
+      });
+
+      // Bind Delete Session
+      container.querySelectorAll('.del-sess-btn').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (confirm('Delete this parade attendance session?')) {
+            await deleteDoc(doc(db, 'attendance', btn.dataset.delSess));
+          }
+        });
+      });
+
+      // Bind Role Filter
+      const roleFilterEl = document.getElementById('att-role-filter');
+      if (roleFilterEl) {
+        roleFilterEl.addEventListener('change', (e) => {
+          attendanceRoleFilter = e.target.value;
+          renderAttendanceTracker(container);
+        });
+      }
+
+      // Bind Mark Individual
+      container.querySelectorAll('.att-mark-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (!currentSession) return;
+          const updatedRecords = { ...(currentSession.records || {}), [btn.dataset.attEmail]: btn.dataset.attVal };
+          await updateDoc(doc(db, 'attendance', currentSession.id), {
+            records: updatedRecords,
+            updatedAt: serverTimestamp()
+          });
+        });
+      });
+
+      // Bind Mark All Present
+      const markAllBtn = document.getElementById('mark-all-present-btn');
+      if (markAllBtn && currentSession) {
+        markAllBtn.addEventListener('click', async () => {
+          const updatedRecords = { ...(currentSession.records || {}) };
+          rosterMembers.forEach(u => { updatedRecords[u.email] = 'Present'; });
+          await updateDoc(doc(db, 'attendance', currentSession.id), {
+            records: updatedRecords,
+            updatedAt: serverTimestamp()
+          });
+        });
+      }
+
+      // Bind CSV Export
+      const exportBtn = document.getElementById('export-att-btn');
+      if (exportBtn) {
+        exportBtn.addEventListener('click', () => {
+          const rows = [['Date', 'Session', 'Rank', 'Name', 'Role', 'Email', 'Status']];
+          allAttendance.forEach(sess => {
+            allUsers.filter(u => ['CI', 'CL', 'Cadet'].includes(u.role)).forEach(u => {
+              rows.push([
+                sess.date || '',
+                sess.title || '',
+                u.rank || '',
+                u.name || '',
+                u.role || '',
+                u.email || '',
+                sess.records?.[u.email] || 'Unmarked'
+              ]);
+            });
+          });
+          downloadCSV(`SPS_NPCC_Attendance_${new Date().toISOString().split('T')[0]}.csv`, rows);
+        });
+      }
+    }
+
+    // ==========================================
+    // PHASE 4B: UNIT BUDGET TRACKER (TO / HO)
+    // ==========================================
+    function renderBudgetTracker(container) {
+      const allocation = Number(budgetSettings.annualAllocation || 0);
+      const totalSpent = allBudgetItems.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+      const remaining = allocation - totalSpent;
+      const pendingClaims = allBudgetItems.filter(i => i.status === 'Pending Claim').length;
+
+      const categories = ['All', 'Campcraft', 'Drills & Equipment', 'Welfare', 'Transport', 'Events', 'Misc'];
+      const filtered = allBudgetItems.filter(i => budgetCatFilter === 'All' || i.category === budgetCatFilter);
+
+      const statusBadge = {
+        'Approved': 'bg-blue-100 text-blue-800',
+        'Pending Claim': 'bg-amber-100 text-amber-800',
+        'Reimbursed': 'bg-emerald-100 text-emerald-800'
+      };
+
+      container.innerHTML = `
+        <div class="space-y-6">
+          <!-- KPI Cards -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <div class="flex items-center justify-between">
+                <p class="text-xs font-semibold text-slate-500 uppercase">Annual Allocation</p>
+                <button id="edit-alloc-btn" class="text-[11px] text-navy-700 font-semibold hover:underline">Edit</button>
+              </div>
+              <p class="text-2xl font-extrabold text-navy-900 mt-1">${formatSGD(allocation)}</p>
+              <p class="text-[11px] text-slate-400 mt-1">FY ${escapeHtml(budgetSettings.academicYear || new Date().getFullYear())}</p>
+            </div>
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Total Logged</p>
+              <p class="text-2xl font-extrabold text-blue-700 mt-1">${formatSGD(totalSpent)}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${allocation > 0 ? Math.round((totalSpent / allocation) * 100) : 0}% of budget used</p>
+            </div>
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Remaining Balance</p>
+              <p class="text-2xl font-extrabold ${remaining >= 0 ? 'text-emerald-700' : 'text-red-600'} mt-1">${formatSGD(remaining)}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${remaining >= 0 ? 'Within budget' : 'Over budget'}</p>
+            </div>
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Pending Claims</p>
+              <p class="text-2xl font-extrabold text-amber-600 mt-1">${pendingClaims}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${allBudgetItems.length} total entries</p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- Log Expense Form -->
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
+              <h2 class="text-lg font-bold text-navy-900">Log Expense / Claim</h2>
+              <p class="text-xs text-slate-500 mt-0.5 mb-4">Record purchases, logistics, and reimbursement claims.</p>
+              <form id="budget-form" class="space-y-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Description</label>
+                  <input type="text" id="b-title" required placeholder="e.g. Manila Ropes for Sec 1 Campcraft" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Amount (S$)</label>
+                    <input type="number" step="0.01" min="0" id="b-amount" required placeholder="45.50" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Date</label>
+                    <input type="date" id="b-date" required value="${new Date().toISOString().split('T')[0]}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Category</label>
+                    <select id="b-cat" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                      ${categories.filter(c => c !== 'All').map(c => `<option value="${c}">${c}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Status</label>
+                    <select id="b-status" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                      <option value="Pending Claim">Pending Claim</option>
+                      <option value="Approved">Approved</option>
+                      <option value="Reimbursed">Reimbursed</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Receipt / Remarks (Optional)</label>
+                  <input type="text" id="b-remarks" placeholder="e.g. Receipt #1042, claimed by CI Ryan" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
+                  Add Entry
+                </button>
+              </form>
+            </div>
+
+            <!-- Budget Ledger -->
+            <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+              <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 class="text-lg font-bold text-navy-900">Expense Ledger (${filtered.length})</h2>
+                  <p class="text-xs text-slate-500">Filter by category or export for school finance reporting.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                  <select id="budget-cat-filter" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                    ${categories.map(c => `<option value="${c}" ${budgetCatFilter === c ? 'selected' : ''}>${c === 'All' ? 'All Categories' : c}</option>`).join('')}
+                  </select>
+                  <button id="export-budget-btn" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-3 py-1.5 rounded-lg transition">
+                    Export CSV
+                  </button>
+                </div>
+              </div>
+
+              ${filtered.length === 0 ? `
+                <div class="text-center py-10 border border-dashed border-slate-200 rounded-xl">
+                  <p class="text-sm font-semibold text-slate-600">No budget entries yet.</p>
+                </div>
+              ` : `
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-sm">
+                    <thead>
+                      <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
+                        <th class="py-2 pr-3">Item</th>
+                        <th class="py-2 px-3">Amount</th>
+                        <th class="py-2 px-3">Status</th>
+                        <th class="py-2 pl-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${filtered.map(item => `
+                        <tr class="hover:bg-slate-50">
+                          <td class="py-3 pr-3">
+                            <div class="font-semibold text-navy-900">${escapeHtml(item.title)}</div>
+                            <div class="text-[11px] text-slate-500">${escapeHtml(item.date)} • ${escapeHtml(item.category)}${item.remarks ? ` • ${escapeHtml(item.remarks)}` : ''}</div>
+                          </td>
+                          <td class="py-3 px-3 font-bold text-navy-900 whitespace-nowrap">${formatSGD(item.amount)}</td>
+                          <td class="py-3 px-3">
+                            <select data-budget-id="${item.id}" class="budget-status-sel text-[11px] font-semibold rounded-lg px-2 py-1 border border-slate-200 cursor-pointer ${statusBadge[item.status] || statusBadge['Pending Claim']}">
+                              <option value="Pending Claim" ${item.status === 'Pending Claim' ? 'selected' : ''}>Pending Claim</option>
+                              <option value="Approved" ${item.status === 'Approved' ? 'selected' : ''}>Approved</option>
+                              <option value="Reimbursed" ${item.status === 'Reimbursed' ? 'selected' : ''}>Reimbursed</option>
+                            </select>
+                          </td>
+                          <td class="py-3 pl-3 text-right">
+                            <button data-del-budget="${item.id}" class="del-budget-btn text-xs text-red-500 hover:underline">Delete</button>
+                          </td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `}
+            </div>
+          </div>
+        </div>
+      `;
+
+      // Bind Edit Annual Allocation
+      document.getElementById('edit-alloc-btn').addEventListener('click', async () => {
+        const val = prompt('Enter Annual Unit Budget Allocation (in S$):', String(allocation));
+        if (val === null) return;
+        const parsed = parseFloat(val);
+        if (isNaN(parsed) || parsed < 0) {
+          alert('Please enter a valid number.');
+          return;
+        }
+        await setDoc(doc(db, 'settings', 'unitBudget'), {
+          annualAllocation: parsed,
+          academicYear: String(new Date().getFullYear()),
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      });
+
+      // Bind Add Expense
+      document.getElementById('budget-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await addDoc(collection(db, 'budgetItems'), {
+          title: document.getElementById('b-title').value.trim(),
+          amount: parseFloat(document.getElementById('b-amount').value) || 0,
+          date: document.getElementById('b-date').value,
+          category: document.getElementById('b-cat').value,
+          status: document.getElementById('b-status').value,
+          remarks: document.getElementById('b-remarks').value.trim(),
+          addedBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+          createdAt: serverTimestamp()
+        });
+        e.target.reset();
+        document.getElementById('b-date').value = new Date().toISOString().split('T')[0];
+      });
+
+      // Bind Category Filter
+      document.getElementById('budget-cat-filter').addEventListener('change', (e) => {
+        budgetCatFilter = e.target.value;
+        renderBudgetTracker(container);
+      });
+
+      // Bind Status Update
+      container.querySelectorAll('.budget-status-sel').forEach(sel => {
+        sel.addEventListener('change', async (e) => {
+          await updateDoc(doc(db, 'budgetItems', sel.dataset.budgetId), {
+            status: e.target.value,
+            updatedAt: serverTimestamp()
+          });
+        });
+      });
+
+      // Bind Delete Expense
+      container.querySelectorAll('.del-budget-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (confirm('Delete this budget entry?')) {
+            await deleteDoc(doc(db, 'budgetItems', btn.dataset.delBudget));
+          }
+        });
+      });
+
+      // Bind CSV Export
+      document.getElementById('export-budget-btn').addEventListener('click', () => {
+        const rows = [['Date', 'Description', 'Category', 'Amount (SGD)', 'Status', 'Remarks', 'Logged By']];
+        allBudgetItems.forEach(i => {
+          rows.push([i.date || '', i.title || '', i.category || '', Number(i.amount || 0).toFixed(2), i.status || '', i.remarks || '', i.addedBy || '']);
+        });
+        downloadCSV(`SPS_NPCC_Budget_${new Date().toISOString().split('T')[0]}.csv`, rows);
+      });
+    }
+
+    // ==========================================
+    // COMMAND OVERVIEW (HO / TO)
     // ==========================================
     function renderCommandOverview(container) {
       const pendingLPs = allLessonPlans.filter(lp => lp.status === 'Pending');
@@ -483,10 +1029,11 @@
       const todayStr = new Date().toISOString().split('T')[0];
       const upcomingTrainings = allTrainings.filter(t => (t.date || '') >= todayStr).slice(0, 4);
       const recentReflections = allReflections.slice(0, 3);
+      const totalSpent = allBudgetItems.reduce((sum, i) => sum + Number(i.amount || 0), 0);
+      const remainingBudget = Number(budgetSettings.annualAllocation || 0) - totalSpent;
 
       container.innerHTML = `
         <div class="space-y-6">
-          <!-- KPI Row -->
           <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
               <p class="text-xs font-semibold text-slate-500 uppercase">Pending Lesson Plans</p>
@@ -499,19 +1046,18 @@
               <p class="text-[11px] text-slate-400 mt-1">${allTasks.length - openTasks.length} completed</p>
             </div>
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-              <p class="text-xs font-semibold text-slate-500 uppercase">Cadet Reflections</p>
-              <p class="text-3xl font-extrabold text-blue-700 mt-1">${allReflections.length}</p>
-              <p class="text-[11px] text-slate-400 mt-1">${allReflections.filter(r => !r.comments || r.comments.length === 0).length} awaiting HO reply</p>
+              <p class="text-xs font-semibold text-slate-500 uppercase">Budget Remaining</p>
+              <p class="text-2xl font-extrabold ${remainingBudget >= 0 ? 'text-emerald-700' : 'text-red-600'} mt-1">${formatSGD(remainingBudget)}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${allAttendance.length} parade roll calls logged</p>
             </div>
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
               <p class="text-xs font-semibold text-slate-500 uppercase">Registered Personnel</p>
-              <p class="text-3xl font-extrabold text-emerald-700 mt-1">${allUsers.length || '—'}</p>
+              <p class="text-3xl font-extrabold text-blue-700 mt-1">${allUsers.length || '—'}</p>
               <p class="text-[11px] text-slate-400 mt-1">SPS NPCC Roster</p>
             </div>
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <!-- Upcoming Trainings -->
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
               <div class="flex items-center justify-between mb-4">
                 <h2 class="text-base font-bold text-navy-900">Upcoming Trainings</h2>
@@ -522,19 +1068,16 @@
               ` : `
                 <div class="space-y-3">
                   ${upcomingTrainings.map(t => `
-                    <div class="border border-slate-100 bg-slate-50 rounded-xl p-3.5 flex items-center justify-between gap-3">
-                      <div>
-                        <p class="text-xs font-bold text-navy-700">${escapeHtml(t.date)}</p>
-                        <p class="text-sm font-bold text-navy-900">${escapeHtml(t.title)}</p>
-                        <p class="text-xs text-slate-500">IC: ${escapeHtml(t.ic || 'TBD')} • ${escapeHtml(t.venue || 'School')}</p>
-                      </div>
+                    <div class="border border-slate-100 bg-slate-50 rounded-xl p-3.5">
+                      <p class="text-xs font-bold text-navy-700">${escapeHtml(t.date)}</p>
+                      <p class="text-sm font-bold text-navy-900">${escapeHtml(t.title)}</p>
+                      <p class="text-xs text-slate-500">IC: ${escapeHtml(t.ic || 'TBD')} • ${escapeHtml(t.venue || 'School')}</p>
                     </div>
                   `).join('')}
                 </div>
               `}
             </div>
 
-            <!-- Pending Vetting & Recent Reflections -->
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
               <div class="flex items-center justify-between mb-4">
                 <h2 class="text-base font-bold text-navy-900">Recent Cadet Reflections</h2>
@@ -571,13 +1114,12 @@
     }
 
     // ==========================================
-    // PHASE 3B: HO TASK MANAGER (HO / CI / CL)
+    // HO TASK MANAGER (HO / CI / CL)
     // ==========================================
     function renderTaskManager(container) {
       const isHO = activeRoleView === 'HO';
       const assignableUsers = allUsers.filter(u => ['CI', 'CL'].includes(u.role));
 
-      // Filter tasks visible to current view
       const visibleTasks = allTasks.filter(t => {
         let matchesAudience = true;
         if (!isHO) {
@@ -604,7 +1146,6 @@
       container.innerHTML = `
         <div class="grid grid-cols-1 ${isHO ? 'lg:grid-cols-3' : ''} gap-6">
           ${isHO ? `
-          <!-- Assign Task Form (HO Only) -->
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
             <h2 class="text-lg font-bold text-navy-900">Assign New Task</h2>
             <p class="text-xs text-slate-500 mt-0.5 mb-4">Delegate tasks to your CIs and Cadet Leaders.</p>
@@ -649,7 +1190,6 @@
           </div>
           ` : ''}
 
-          <!-- Task List -->
           <div class="${isHO ? 'lg:col-span-2' : ''} space-y-4">
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -695,7 +1235,6 @@
         </div>
       `;
 
-      // Bind Filters
       container.querySelectorAll('.tfilter-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           taskFilter = btn.dataset.tfilter;
@@ -703,7 +1242,6 @@
         });
       });
 
-      // Bind Create Task
       const taskForm = document.getElementById('task-form');
       if (taskForm) {
         taskForm.addEventListener('submit', async (e) => {
@@ -724,7 +1262,6 @@
         });
       }
 
-      // Bind Status Update
       container.querySelectorAll('.task-status-select').forEach(sel => {
         sel.addEventListener('change', async (e) => {
           await updateDoc(doc(db, 'tasks', sel.dataset.taskId), {
@@ -734,7 +1271,6 @@
         });
       });
 
-      // Bind Delete Task
       container.querySelectorAll('.del-task-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
           if (confirm('Delete this task?')) {
@@ -745,7 +1281,7 @@
     }
 
     // ==========================================
-    // PHASE 3C: LESSON PLAN SUBMISSION (CL)
+    // LESSON PLAN SUBMISSION (CL)
     // ==========================================
     function renderSubmitLessonPlans(container) {
       const statusBadge = {
@@ -756,7 +1292,6 @@
 
       container.innerHTML = `
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <!-- Submit Form -->
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
             <h2 class="text-lg font-bold text-navy-900">Submit Lesson Plan</h2>
             <p class="text-xs text-slate-500 mt-0.5 mb-4">Submit your Google Drive lesson plan for CI vetting.</p>
@@ -794,10 +1329,8 @@
             </form>
           </div>
 
-          <!-- Submissions Tracker -->
           <div class="lg:col-span-2 space-y-4">
             <h2 class="text-lg font-bold text-navy-900">Submitted Lesson Plans (${allLessonPlans.length})</h2>
-
             ${allLessonPlans.length === 0 ? `
               <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
                 <p class="text-sm font-semibold text-slate-600">No lesson plans submitted yet.</p>
@@ -876,7 +1409,7 @@
     }
 
     // ==========================================
-    // PHASE 3D: LESSON PLAN VETTING (CI / HO)
+    // LESSON PLAN VETTING (CI / HO)
     // ==========================================
     function renderLessonPlanVetting(container) {
       const statusBadge = {
@@ -929,10 +1462,9 @@
                 </div>
               </div>
 
-              <!-- Vetting Controls -->
               <div class="border-t border-slate-100 pt-4 space-y-3">
                 <label class="block text-xs font-semibold text-slate-700">Vetting Feedback / Comments for CL</label>
-                <textarea id="fb-${lp.id}" rows="2" placeholder="Write clear, actionable feedback (e.g. add wet weather plan, check safety ratios)..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-navy-700">${escapeHtml(lp.ciFeedback || '')}</textarea>
+                <textarea id="fb-${lp.id}" rows="2" placeholder="Write clear, actionable feedback..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-navy-700">${escapeHtml(lp.ciFeedback || '')}</textarea>
                 <div class="flex flex-wrap gap-2">
                   <button data-vet-id="${lp.id}" data-new-status="Approved" class="vet-action-btn bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
                     ✓ Approve Lesson Plan
@@ -967,10 +1499,9 @@
       container.querySelectorAll('.vet-action-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
           const id = btn.dataset.vetId;
-          const newStatus = btn.dataset.newStatus;
           const fbEl = document.getElementById(`fb-${id}`);
           await updateDoc(doc(db, 'lessonPlans', id), {
-            status: newStatus,
+            status: btn.dataset.newStatus,
             ciFeedback: fbEl ? fbEl.value.trim() : '',
             vettedBy: `${currentUserProfile.rank} ${currentUserProfile.name}`,
             updatedAt: serverTimestamp()
@@ -988,7 +1519,7 @@
     }
 
     // ==========================================
-    // PHASE 3E: TRAINING PLANNER (CI / HO / CL)
+    // TRAINING PLANNER (CI / HO / CL)
     // ==========================================
     function renderTrainingPlanner(container) {
       const canEdit = ['HO', 'CI'].includes(activeRoleView);
@@ -1082,7 +1613,7 @@
     }
 
     // ==========================================
-    // PHASE 2A: HARD SKILLS HUB (GOOGLE DRIVE)
+    // HARD SKILLS HUB (GOOGLE DRIVE)
     // ==========================================
     function renderHardSkillsHub(container) {
       const canCurate = ['HO', 'CI', 'CL'].includes(activeRoleView);
@@ -1156,7 +1687,7 @@
               </div>
               <div class="md:col-span-2">
                 <label class="block text-xs font-semibold text-slate-700 mb-1">Short Notes / Key Takeaways (Optional)</label>
-                <input type="text" id="res-desc" placeholder="e.g. Required for Sec 1 Campcraft test. Focus on frapping turns." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                <input type="text" id="res-desc" placeholder="e.g. Required for Sec 1 Campcraft test." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
               </div>
               <div class="md:col-span-2">
                 <button type="submit" class="bg-navy-800 hover:bg-navy-700 text-white text-sm font-semibold px-6 py-2.5 rounded-lg transition">
@@ -1170,7 +1701,6 @@
           ${filtered.length === 0 ? `
             <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
               <p class="text-sm font-semibold text-slate-600">No materials found in this category yet.</p>
-              <p class="text-xs text-slate-400 mt-1">${canCurate ? 'Click "Add New Hard Skill Material" above to paste your first Google Drive link.' : 'Check back soon once your Cadet Leaders upload materials.'}</p>
             </div>
           ` : `
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1258,7 +1788,7 @@
     }
 
     // ==========================================
-    // PHASE 2B: CADET REFLECTION BOARD
+    // CADET REFLECTION BOARD
     // ==========================================
     function renderReflectionBoard(container) {
       const canReply = activeRoleView === 'HO';
@@ -1295,7 +1825,6 @@
             ${allReflections.length === 0 ? `
               <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
                 <p class="text-sm font-semibold text-slate-600">No reflections posted yet.</p>
-                <p class="text-xs text-slate-400 mt-1">Post the first reflection on the left to test the board!</p>
               </div>
             ` : allReflections.map(post => `
               <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-3">
@@ -1308,9 +1837,7 @@
                     </div>
                     <h3 class="text-xs font-bold text-navy-700 uppercase tracking-wide mt-1">${escapeHtml(post.topic)}</h3>
                   </div>
-                  ${canReply ? `
-                    <button data-del-ref="${post.id}" class="del-ref-btn text-xs text-red-500 hover:underline shrink-0">Delete</button>
-                  ` : ''}
+                  ${canReply ? `<button data-del-ref="${post.id}" class="del-ref-btn text-xs text-red-500 hover:underline shrink-0">Delete</button>` : ''}
                 </div>
 
                 <p class="text-sm text-slate-700 whitespace-pre-line leading-relaxed">${escapeHtml(post.body)}</p>
@@ -1367,9 +1894,8 @@
           const input = form.querySelector('input');
           const text = input.value.trim();
           if (!text) return;
-          const postId = form.dataset.replyId;
           const today = new Date().toLocaleDateString('en-SG', { day: 'numeric', month: 'short' });
-          await updateDoc(doc(db, 'reflections', postId), {
+          await updateDoc(doc(db, 'reflections', form.dataset.replyId), {
             comments: arrayUnion({
               authorName: `${currentUserProfile.rank} ${currentUserProfile.name}`,
               text,
