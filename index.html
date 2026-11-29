@@ -102,11 +102,37 @@
     <main id="main-content" class="max-w-6xl w-full mx-auto px-4 py-6 flex-1"></main>
   </div>
 
+  <!-- RESOURCE PREVIEW MODAL -->
+  <div id="preview-modal" class="hidden fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full h-[85vh] flex flex-col overflow-hidden">
+      <div class="bg-navy-900 text-white px-5 py-3 flex items-center justify-between gap-3">
+        <div class="truncate">
+          <h3 id="modal-title" class="font-bold text-sm truncate">Resource Preview</h3>
+          <p id="modal-meta" class="text-[11px] text-slate-300 truncate"></p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <a id="modal-external-link" href="#" target="_blank" rel="noopener noreferrer" class="text-xs bg-gold-400 hover:bg-gold-500 text-navy-900 font-semibold px-3 py-1.5 rounded-lg transition">
+            Open in New Tab ↗
+          </a>
+          <button id="modal-close-btn" class="text-xs bg-white/15 hover:bg-white/25 px-3 py-1.5 rounded-lg transition">
+            Close ✕
+          </button>
+        </div>
+      </div>
+      <div class="flex-1 bg-slate-100 relative">
+        <iframe id="modal-iframe" class="w-full h-full border-0" allow="autoplay; fullscreen"></iframe>
+      </div>
+    </div>
+  </div>
+
   <!-- FIREBASE & APP LOGIC -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
     import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
-    import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, getDocs, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+    import {
+      getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc,
+      collection, getDocs, onSnapshot, query, orderBy, arrayUnion, serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyCTOA42PbefIE27Oafj-UX4xz8jRq4yskk",
@@ -127,16 +153,23 @@
     let currentUserProfile = null;
     let activeRoleView = null;
     let activeTab = null;
+
     let allUsers = [];
-    let unsubscribeUsers = null;
+    let allResources = [];
+    let allReflections = [];
+
+    let skillFilter = 'All';
+    let skillSearch = '';
+
+    let unsubscribes = [];
 
     // Role -> Tabs Configuration
     const ROLE_TABS = {
       HO: [
-        { id: 'overview', label: 'Command Overview' },
-        { id: 'tasks', label: 'Task Manager' },
+        { id: 'hardskills', label: 'Hard Skills Hub' },
         { id: 'reflections', label: 'Reflection Board' },
-        { id: 'hardskills', label: 'Hard Skills Hub' }
+        { id: 'tasks', label: 'Task Manager' },
+        { id: 'overview', label: 'Command Overview' }
       ],
       TO: [
         { id: 'attendance', label: 'Attendance' },
@@ -144,15 +177,15 @@
         { id: 'overview', label: 'Unit Overview' }
       ],
       CI: [
+        { id: 'hardskills', label: 'Hard Skills Hub' },
         { id: 'vetting', label: 'Lesson Plan Vetting' },
         { id: 'training', label: 'Training Planner' },
-        { id: 'tasks', label: 'My Tasks' },
-        { id: 'hardskills', label: 'Hard Skills Hub' }
+        { id: 'tasks', label: 'My Tasks' }
       ],
       CL: [
+        { id: 'hardskills', label: 'Hard Skills Hub' },
         { id: 'lessonplans', label: 'Submit Lesson Plans' },
-        { id: 'tasks', label: 'My Tasks' },
-        { id: 'hardskills', label: 'Hard Skills Hub' }
+        { id: 'tasks', label: 'My Tasks' }
       ],
       Cadet: [
         { id: 'hardskills', label: 'Hard Skills Hub' },
@@ -160,7 +193,65 @@
       ]
     };
 
-    // DOM Elements
+    // Helpers
+    function escapeHtml(str = '') {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function formatDate(ts) {
+      if (!ts) return 'Just now';
+      const d = ts.toDate ? ts.toDate() : new Date(ts);
+      return d.toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric' });
+    }
+
+    function getEmbedUrl(rawUrl) {
+      const url = (rawUrl || '').trim();
+      // Google Drive File
+      const driveFile = url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+      if (driveFile) return `https://drive.google.com/file/d/${driveFile[1]}/preview`;
+
+      // Google Drive Open?id=
+      const driveOpen = url.match(/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/);
+      if (driveOpen) return `https://drive.google.com/file/d/${driveOpen[1]}/preview`;
+
+      // Google Drive Folder
+      const driveFolder = url.match(/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([a-zA-Z0-9_-]+)/);
+      if (driveFolder) return `https://drive.google.com/embeddedfolderview?id=${driveFolder[1]}#list`;
+
+      // Google Docs / Slides / Sheets
+      const gDoc = url.match(/docs\.google\.com\/(document|presentation|spreadsheets)\/d\/([a-zA-Z0-9_-]+)/);
+      if (gDoc) return `https://docs.google.com/${gDoc[1]}/d/${gDoc[2]}/preview`;
+
+      // YouTube
+      const yt = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+      if (yt) return `https://www.youtube.com/embed/${yt[1]}`;
+
+      return url;
+    }
+
+    // Modal Controls
+    const modal = document.getElementById('preview-modal');
+    const modalIframe = document.getElementById('modal-iframe');
+    function openPreviewModal(resource) {
+      document.getElementById('modal-title').textContent = resource.title;
+      document.getElementById('modal-meta').textContent = `${resource.category} • Added by ${resource.addedByName || 'Unit'}`;
+      document.getElementById('modal-external-link').href = resource.url;
+      modalIframe.src = getEmbedUrl(resource.url);
+      modal.classList.remove('hidden');
+    }
+    function closePreviewModal() {
+      modal.classList.add('hidden');
+      modalIframe.src = '';
+    }
+    document.getElementById('modal-close-btn').addEventListener('click', closePreviewModal);
+    modal.addEventListener('click', (e) => { if (e.target === modal) closePreviewModal(); });
+
+    // DOM Screens
     const screens = {
       loading: document.getElementById('loading-screen'),
       login: document.getElementById('login-screen'),
@@ -169,9 +260,12 @@
     };
 
     function showScreen(name) {
-      Object.entries(screens).forEach(([key, el]) => {
-        el.classList.toggle('hidden', key !== name);
-      });
+      Object.entries(screens).forEach(([key, el]) => el.classList.toggle('hidden', key !== name));
+    }
+
+    function clearListeners() {
+      unsubscribes.forEach(fn => fn());
+      unsubscribes = [];
     }
 
     // Auth Actions
@@ -189,7 +283,7 @@
     });
 
     const handleLogout = () => {
-      if (unsubscribeUsers) unsubscribeUsers();
+      clearListeners();
       signOut(auth);
     };
     document.getElementById('logout-btn').addEventListener('click', handleLogout);
@@ -204,6 +298,7 @@
 
     // Auth Listener
     onAuthStateChanged(auth, async (user) => {
+      clearListeners();
       if (!user) {
         currentUserProfile = null;
         showScreen('login');
@@ -218,7 +313,6 @@
       if (userSnap.exists()) {
         currentUserProfile = { email, ...userSnap.data() };
       } else {
-        // Auto-bootstrap the very first user as HO + Admin
         const existingUsers = await getDocs(collection(db, 'users'));
         if (existingUsers.empty) {
           const initialAdmin = {
@@ -237,7 +331,6 @@
         }
       }
 
-      // Initialize App Shell
       activeRoleView = currentUserProfile.role;
       document.getElementById('user-subtitle').textContent =
         `${currentUserProfile.rank} ${currentUserProfile.name} • ${currentUserProfile.role}${currentUserProfile.isAdmin ? ' (Admin)' : ''}`;
@@ -246,15 +339,43 @@
       if (currentUserProfile.isAdmin) {
         previewWrap.classList.remove('hidden');
         document.getElementById('preview-role-select').value = activeRoleView;
-        listenToUsers();
       } else {
         previewWrap.classList.add('hidden');
       }
 
+      startRealtimeListeners();
       activeTab = getVisibleTabs()[0].id;
       renderNavAndContent();
       showScreen('app');
     });
+
+    function startRealtimeListeners() {
+      // 1. Hard Skills Resources
+      unsubscribes.push(
+        onSnapshot(query(collection(db, 'resources'), orderBy('createdAt', 'desc')), (snap) => {
+          allResources = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          if (activeTab === 'hardskills') renderContent();
+        })
+      );
+
+      // 2. Reflections
+      unsubscribes.push(
+        onSnapshot(query(collection(db, 'reflections'), orderBy('createdAt', 'desc')), (snap) => {
+          allReflections = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          if (activeTab === 'reflections') renderContent();
+        })
+      );
+
+      // 3. Unit Roster (Admin only)
+      if (currentUserProfile?.isAdmin) {
+        unsubscribes.push(
+          onSnapshot(collection(db, 'users'), (snap) => {
+            allUsers = snap.docs.map(d => ({ email: d.id, ...d.data() }));
+            if (activeTab === 'admin') renderContent();
+          })
+        );
+      }
+    }
 
     function getVisibleTabs() {
       const tabs = [...(ROLE_TABS[activeRoleView] || ROLE_TABS.Cadet)];
@@ -262,14 +383,6 @@
         tabs.push({ id: 'admin', label: '⚙️ Admin Panel' });
       }
       return tabs;
-    }
-
-    function listenToUsers() {
-      if (unsubscribeUsers) unsubscribeUsers();
-      unsubscribeUsers = onSnapshot(collection(db, 'users'), (snap) => {
-        allUsers = snap.docs.map(d => ({ email: d.id, ...d.data() }));
-        if (activeTab === 'admin') renderContent();
-      });
     }
 
     function renderNavAndContent() {
@@ -296,6 +409,14 @@
     function renderContent() {
       const main = document.getElementById('main-content');
 
+      if (activeTab === 'hardskills') {
+        renderHardSkillsHub(main);
+        return;
+      }
+      if (activeTab === 'reflections') {
+        renderReflectionBoard(main);
+        return;
+      }
       if (activeTab === 'admin' && currentUserProfile?.isAdmin) {
         renderAdminPanel(main);
         return;
@@ -304,8 +425,6 @@
       const placeholders = {
         overview: { title: 'Command Overview', phase: 'Phase 3', desc: 'High-level unit summary: pending lesson plans, active tasks, and recent cadet reflections.' },
         tasks: { title: 'Task Manager', phase: 'Phase 3', desc: 'Assign, track, and complete unit tasks across CIs and Cadet Leaders.' },
-        reflections: { title: 'Cadet Reflection Board', phase: 'Phase 2', desc: 'Cadets post post-training reflections here; HO can read and reply directly.' },
-        hardskills: { title: 'Hard Skills Hub', phase: 'Phase 2', desc: 'One-stop Google Drive library for Drills Knowledge, Knots, and Lashing.' },
         vetting: { title: 'Lesson Plan Vetting Queue', phase: 'Phase 3', desc: 'CIs review CL lesson plan submissions, leave feedback, and approve trainings.' },
         training: { title: 'Training Planner', phase: 'Phase 3', desc: 'Coordinate upcoming parade dates, IC rosters, and training schedules.' },
         lessonplans: { title: 'Submit Lesson Plans', phase: 'Phase 3', desc: 'CLs submit Google Drive lesson plans and curate hard skill materials.' },
@@ -319,18 +438,342 @@
           <span class="inline-block text-xs font-bold uppercase tracking-wider bg-navy-900 text-gold-400 px-3 py-1 rounded-full mb-3">${info.phase}</span>
           <h2 class="text-2xl font-bold text-navy-900">${info.title}</h2>
           <p class="text-sm text-slate-600 mt-2">${info.desc}</p>
-          <p class="text-xs text-slate-400 mt-6">Phase 1 shell is live! Use the <strong>⚙️ Admin Panel</strong> tab to manage unit members and roles.</p>
         </div>
       `;
     }
 
+    // ==========================================
+    // PHASE 2A: HARD SKILLS HUB (GOOGLE DRIVE)
+    // ==========================================
+    function renderHardSkillsHub(container) {
+      const canCurate = ['HO', 'CI', 'CL'].includes(activeRoleView);
+      const categories = ['All', 'Drills', 'Knots', 'Lashing'];
+      const catBadgeColors = {
+        Drills: 'bg-blue-100 text-blue-800',
+        Knots: 'bg-emerald-100 text-emerald-800',
+        Lashing: 'bg-amber-100 text-amber-800'
+      };
+
+      const filtered = allResources.filter(r => {
+        const matchCat = skillFilter === 'All' || r.category === skillFilter;
+        const q = skillSearch.trim().toLowerCase();
+        const matchText = !q ||
+          (r.title || '').toLowerCase().includes(q) ||
+          (r.description || '').toLowerCase().includes(q);
+        return matchCat && matchText;
+      });
+
+      container.innerHTML = `
+        <div class="space-y-6">
+          <!-- Header & Filters -->
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <h2 class="text-xl font-bold text-navy-900">Hard Skills Hub</h2>
+                <p class="text-xs text-slate-500 mt-0.5">One-stop resource library for Drills Knowledge, Knots, and Lashing.</p>
+              </div>
+              <input
+                type="text"
+                id="skill-search-input"
+                value="${escapeHtml(skillSearch)}"
+                placeholder="Search drills, knots, lashing..."
+                class="border border-slate-300 rounded-xl px-3.5 py-2 text-sm w-full md:w-64 focus:outline-none focus:border-navy-700"
+              />
+            </div>
+
+            <div class="flex flex-wrap gap-2 mt-4">
+              ${categories.map(cat => `
+                <button data-cat="${cat}" class="cat-pill px-4 py-1.5 rounded-full text-xs font-semibold transition ${
+                  skillFilter === cat
+                    ? 'bg-navy-900 text-gold-400 shadow-sm'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }">${cat === 'Drills' ? 'Drills Knowledge' : cat}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          ${canCurate ? `
+          <!-- Add Resource Panel (HO / CI / CL) -->
+          <details class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <summary class="px-6 py-4 cursor-pointer font-bold text-sm text-navy-900 flex items-center justify-between hover:bg-slate-50">
+              <span>➕ Add New Hard Skill Material (Google Drive / YouTube)</span>
+              <span class="text-xs font-normal text-slate-400">HO / CI / CL</span>
+            </summary>
+            <form id="add-resource-form" class="px-6 pb-6 pt-2 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Material Title</label>
+                <input type="text" id="res-title" required placeholder="e.g. Square Lashing Step-by-Step Guide" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Category</label>
+                <select id="res-category" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700">
+                  <option value="Drills">Drills Knowledge</option>
+                  <option value="Knots">Knots</option>
+                  <option value="Lashing">Lashing</option>
+                </select>
+              </div>
+              <div class="md:col-span-2">
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Google Drive Link (File or Folder) or YouTube URL</label>
+                <input type="url" id="res-url" required placeholder="https://drive.google.com/file/d/..." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                <p class="text-[11px] text-slate-400 mt-1">Tip: Set Google Drive sharing to "Anyone with the link → Viewer" so cadets can open it smoothly.</p>
+              </div>
+              <div class="md:col-span-2">
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Short Notes / Key Takeaways (Optional)</label>
+                <input type="text" id="res-desc" placeholder="e.g. Required for Sec 1 Campcraft test. Focus on frapping turns." class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+              </div>
+              <div class="md:col-span-2">
+                <button type="submit" class="bg-navy-800 hover:bg-navy-700 text-white text-sm font-semibold px-6 py-2.5 rounded-lg transition">
+                  Publish to Hard Skills Hub
+                </button>
+              </div>
+            </form>
+          </details>
+          ` : ''}
+
+          <!-- Resource Cards Grid -->
+          ${filtered.length === 0 ? `
+            <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+              <p class="text-sm font-semibold text-slate-600">No materials found in this category yet.</p>
+              <p class="text-xs text-slate-400 mt-1">${canCurate ? 'Click "Add New Hard Skill Material" above to paste your first Google Drive link.' : 'Check back soon once your Cadet Leaders upload materials.'}</p>
+            </div>
+          ` : `
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              ${filtered.map(r => `
+                <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-col justify-between hover:shadow-md transition">
+                  <div>
+                    <div class="flex items-center justify-between gap-2 mb-2">
+                      <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${catBadgeColors[r.category] || 'bg-slate-100 text-slate-700'}">
+                        ${r.category === 'Drills' ? 'Drills Knowledge' : escapeHtml(r.category)}
+                      </span>
+                      <span class="text-[11px] text-slate-400">${formatDate(r.createdAt)}</span>
+                    </div>
+                    <h3 class="font-bold text-navy-900 text-base leading-snug">${escapeHtml(r.title)}</h3>
+                    ${r.description ? `<p class="text-xs text-slate-600 mt-1.5 leading-relaxed">${escapeHtml(r.description)}</p>` : ''}
+                  </div>
+
+                  <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <button data-preview-id="${r.id}" class="preview-res-btn bg-navy-800 hover:bg-navy-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition">
+                        View Inside Portal
+                      </button>
+                      <a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer" class="text-xs text-slate-500 hover:text-navy-800 font-medium px-2 py-1">
+                        Drive ↗
+                      </a>
+                    </div>
+                    ${canCurate ? `
+                      <button data-del-res="${r.id}" class="del-res-btn text-xs text-red-500 hover:text-red-700 font-medium">Delete</button>
+                    ` : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+
+      // Bind Filter Pills
+      container.querySelectorAll('.cat-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          skillFilter = btn.dataset.cat;
+          renderHardSkillsHub(container);
+        });
+      });
+
+      // Bind Search
+      const searchEl = document.getElementById('skill-search-input');
+      searchEl.addEventListener('input', (e) => {
+        skillSearch = e.target.value;
+        const cursorPos = e.target.selectionStart;
+        renderHardSkillsHub(container);
+        const newInput = document.getElementById('skill-search-input');
+        newInput.focus();
+        newInput.setSelectionRange(cursorPos, cursorPos);
+      });
+
+      // Bind Add Resource
+      const addForm = document.getElementById('add-resource-form');
+      if (addForm) {
+        addForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          await addDoc(collection(db, 'resources'), {
+            title: document.getElementById('res-title').value.trim(),
+            category: document.getElementById('res-category').value,
+            url: document.getElementById('res-url').value.trim(),
+            description: document.getElementById('res-desc').value.trim(),
+            addedByEmail: currentUserProfile.email,
+            addedByName: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+            createdAt: serverTimestamp()
+          });
+          addForm.reset();
+        });
+      }
+
+      // Bind Preview Buttons
+      container.querySelectorAll('.preview-res-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const item = allResources.find(r => r.id === btn.dataset.previewId);
+          if (item) openPreviewModal(item);
+        });
+      });
+
+      // Bind Delete Buttons
+      container.querySelectorAll('.del-res-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (confirm('Delete this material from the Hard Skills Hub?')) {
+            await deleteDoc(doc(db, 'resources', btn.dataset.delRes));
+          }
+        });
+      });
+    }
+
+    // ==========================================
+    // PHASE 2B: CADET REFLECTION BOARD
+    // ==========================================
+    function renderReflectionBoard(container) {
+      const canReply = activeRoleView === 'HO';
+      const canPost = activeRoleView === 'Cadet' || activeRoleView === 'CL' || activeRoleView === 'HO';
+
+      container.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <!-- Post Reflection Form -->
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
+            <h2 class="text-lg font-bold text-navy-900">Share a Reflection</h2>
+            <p class="text-xs text-slate-500 mt-0.5 mb-4">Write what you learned from today's training, challenges faced, or goals for next parade.</p>
+            ${canPost ? `
+              <form id="reflection-form" class="space-y-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Training Session / Topic</label>
+                  <input type="text" id="ref-topic" required placeholder="e.g. Friday Parade — Foot Drills & Knots" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Your Reflection</label>
+                  <textarea id="ref-body" required rows="4" placeholder="What went well? What do you want to improve next week?" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-navy-700"></textarea>
+                </div>
+                <button type="submit" class="w-full bg-navy-800 hover:bg-navy-700 text-white font-semibold text-sm py-2.5 rounded-lg transition">
+                  Post Reflection
+                </button>
+              </form>
+            ` : `<p class="text-xs text-slate-400">Viewing in read-only mode.</p>`}
+          </div>
+
+          <!-- Reflections Feed -->
+          <div class="lg:col-span-2 space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="text-lg font-bold text-navy-900">Unit Reflection Wall (${allReflections.length})</h2>
+              <span class="text-xs text-slate-500">Live updates</span>
+            </div>
+
+            ${allReflections.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+                <p class="text-sm font-semibold text-slate-600">No reflections posted yet.</p>
+                <p class="text-xs text-slate-400 mt-1">Post the first reflection on the left to test the board!</p>
+              </div>
+            ` : allReflections.map(post => `
+              <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-3">
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="font-bold text-sm text-navy-900">${escapeHtml(post.authorName)}</span>
+                      <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">${escapeHtml(post.authorRole)}</span>
+                      <span class="text-[11px] text-slate-400">${formatDate(post.createdAt)}</span>
+                    </div>
+                    <h3 class="text-xs font-bold text-navy-700 uppercase tracking-wide mt-1">${escapeHtml(post.topic)}</h3>
+                  </div>
+                  ${canReply ? `
+                    <button data-del-ref="${post.id}" class="del-ref-btn text-xs text-red-500 hover:underline shrink-0">Delete</button>
+                  ` : ''}
+                </div>
+
+                <p class="text-sm text-slate-700 whitespace-pre-line leading-relaxed">${escapeHtml(post.body)}</p>
+
+                <!-- HO Comments Section -->
+                ${(post.comments && post.comments.length > 0) ? `
+                  <div class="bg-amber-50/70 border border-amber-200/80 rounded-xl p-3.5 space-y-2.5">
+                    ${post.comments.map(c => `
+                      <div>
+                        <div class="flex items-center gap-2">
+                          <span class="text-[11px] font-bold bg-navy-900 text-gold-400 px-2 py-0.5 rounded">HO Reply</span>
+                          <span class="text-xs font-semibold text-navy-900">${escapeHtml(c.authorName)}</span>
+                          <span class="text-[11px] text-slate-400">${escapeHtml(c.dateLabel || '')}</span>
+                        </div>
+                        <p class="text-xs text-slate-700 mt-1 leading-relaxed">${escapeHtml(c.text)}</p>
+                      </div>
+                    `).join('')}
+                  </div>
+                ` : ''}
+
+                <!-- HO Reply Form -->
+                ${canReply ? `
+                  <form data-reply-id="${post.id}" class="ho-reply-form flex gap-2 pt-1">
+                    <input type="text" required placeholder="Write an encouraging HO comment..." class="flex-1 border border-slate-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-navy-700" />
+                    <button type="submit" class="bg-navy-800 hover:bg-navy-700 text-white text-xs font-semibold px-4 py-1.5 rounded-lg transition shrink-0">
+                      Comment
+                    </button>
+                  </form>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+
+      // Bind Post Reflection
+      const refForm = document.getElementById('reflection-form');
+      if (refForm) {
+        refForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          await addDoc(collection(db, 'reflections'), {
+            topic: document.getElementById('ref-topic').value.trim(),
+            body: document.getElementById('ref-body').value.trim(),
+            authorEmail: currentUserProfile.email,
+            authorName: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+            authorRole: activeRoleView,
+            comments: [],
+            createdAt: serverTimestamp()
+          });
+          refForm.reset();
+        });
+      }
+
+      // Bind HO Replies
+      container.querySelectorAll('.ho-reply-form').forEach(form => {
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const input = form.querySelector('input');
+          const text = input.value.trim();
+          if (!text) return;
+          const postId = form.dataset.replyId;
+          const today = new Date().toLocaleDateString('en-SG', { day: 'numeric', month: 'short' });
+          await updateDoc(doc(db, 'reflections', postId), {
+            comments: arrayUnion({
+              authorName: `${currentUserProfile.rank} ${currentUserProfile.name}`,
+              text,
+              dateLabel: today
+            })
+          });
+          input.value = '';
+        });
+      });
+
+      // Bind Delete Reflection
+      container.querySelectorAll('.del-ref-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (confirm('Delete this reflection post?')) {
+            await deleteDoc(doc(db, 'reflections', btn.dataset.delRef));
+          }
+        });
+      });
+    }
+
+    // ==========================================
+    // ADMIN PANEL
+    // ==========================================
     function renderAdminPanel(container) {
       const roleOrder = { TO: 1, HO: 2, CI: 3, CL: 4, Cadet: 5 };
       const sorted = [...allUsers].sort((a, b) => (roleOrder[a.role] || 9) - (roleOrder[b.role] || 9));
 
       container.innerHTML = `
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <!-- Add / Edit Member Form -->
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
             <h2 class="text-lg font-bold text-navy-900 mb-1">Add / Update Member</h2>
             <p class="text-xs text-slate-500 mb-4">Add their Gmail or MOE student email to grant portal access.</p>
@@ -369,7 +812,6 @@
             </form>
           </div>
 
-          <!-- Unit Roster Table -->
           <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
             <div class="flex items-center justify-between mb-4">
               <div>
@@ -391,11 +833,11 @@
                   ${sorted.map(u => `
                     <tr class="hover:bg-slate-50">
                       <td class="py-3 pr-3">
-                        <div class="font-semibold text-navy-900">${u.rank} ${u.name}</div>
-                        <div class="text-xs text-slate-500">${u.email}</div>
+                        <div class="font-semibold text-navy-900">${escapeHtml(u.rank)} ${escapeHtml(u.name)}</div>
+                        <div class="text-xs text-slate-500">${escapeHtml(u.email)}</div>
                       </td>
                       <td class="py-3 px-3">
-                        <span class="inline-block text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-navy-800">${u.role}</span>
+                        <span class="inline-block text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-navy-800">${escapeHtml(u.role)}</span>
                       </td>
                       <td class="py-3 px-3">
                         ${u.isAdmin ? '<span class="text-xs font-bold text-amber-600">Yes</span>' : '<span class="text-xs text-slate-400">No</span>'}
@@ -403,7 +845,7 @@
                       <td class="py-3 pl-3 text-right whitespace-nowrap">
                         ${u.email === currentUserProfile.email
                           ? '<span class="text-xs text-slate-400 italic">You</span>'
-                          : `<button data-remove="${u.email}" class="remove-btn text-xs text-red-600 hover:underline font-medium">Remove</button>`
+                          : `<button data-remove="${escapeHtml(u.email)}" class="remove-btn text-xs text-red-600 hover:underline font-medium">Remove</button>`
                         }
                       </td>
                     </tr>
